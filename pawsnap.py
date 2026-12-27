@@ -98,14 +98,33 @@ def safe_branch(name: str) -> bool:
 
 
 def read_json(path: Path, default):
+    if path.is_symlink():
+        raise PawError(f"!symlink:{path.name}")
     if not path.exists():
         return default
     return json.loads(path.read_text(encoding="utf-8"))
 
 
+def write_text(path: Path, text: str) -> None:
+    """Den metadata write: never write through a planted symlink."""
+    if path.is_symlink() or path.parent.is_symlink():
+        raise PawError(f"!symlink:{path.name}")
+    path.write_text(text, encoding="utf-8")
+
+
+def read_text(path: Path) -> str:
+    if path.is_symlink() or path.parent.is_symlink():
+        raise PawError(f"!symlink:{path.name}")
+    return path.read_text(encoding="utf-8")
+
+
 def write_json(path: Path, obj) -> None:
+    if path.parent.is_symlink():
+        raise PawError(f"!symlink:{path.parent.name}")
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(path.suffix + ".tmp")
+    if tmp.is_symlink():
+        raise PawError(f"!symlink:{tmp.name}")
     tmp.write_text(json.dumps(obj,sort_keys=True,separators=(",",":"))+"\n",encoding="utf-8")
     tmp.replace(path)
 
@@ -118,6 +137,11 @@ class Repo:
     def __init__(self, root: Path):
         self.root = root.resolve()
         self.den = self.root / DEN
+        # a symlinked den (or den subdir) would read/write outside root
+        for p in (self.den, self.den / "branches",
+                  self.den / "snapshots", self.den / "blobs"):
+            if p.is_symlink():
+                raise PawError(f"!symlink:{p.name}")
 
     # -- discovery ------------------------------------------------------
     @classmethod
@@ -135,20 +159,33 @@ class Repo:
         repo = cls(root)
         if (repo.den / "den.json").exists():
             raise PawError("!exists")
+        # preflight: a planted link anywhere in a half-made den must
+        # refuse before anything is written through it
+        for p in (repo.den / "den.json", repo.den / "HEAD",
+                  repo.den / "branches" / DEFAULT_BRANCH,
+                  repo.den / "basket.json",
+                  repo.den / "den.json.tmp", repo.den / "basket.json.tmp"):
+            if p.is_symlink():
+                raise PawError(f"!symlink:{p.name}")
         for sub in ("branches", "snapshots", "blobs"):
             (repo.den / sub).mkdir(parents=True, exist_ok=True)
         write_json(repo.den / "den.json", {"f": FORMAT})
-        (repo.den / "HEAD").write_text(DEFAULT_BRANCH + "\n", encoding="utf-8")
-        (repo.den / "branches" / DEFAULT_BRANCH).write_text("", encoding="utf-8")
+        write_text(repo.den / "HEAD", DEFAULT_BRANCH + "\n")
+        write_text(repo.den / "branches" / DEFAULT_BRANCH, "")
         write_json(repo.den / "basket.json", {})
         return repo
 
     # -- branches / head --------------------------------------------------
     def current_branch(self) -> str:
-        return (self.den / "HEAD").read_text(encoding="utf-8").strip()
+        branch = read_text(self.den / "HEAD").strip()
+        if not safe_branch(branch):
+            raise PawError(f"!branch:{branch}")
+        return branch
 
     def set_head(self, branch: str) -> None:
-        (self.den / "HEAD").write_text(branch + "\n", encoding="utf-8")
+        if not safe_branch(branch):
+            raise PawError(f"!branch:{branch}")
+        write_text(self.den / "HEAD", branch + "\n")
 
     def branches(self) -> list[str]:
         d = self.den / "branches"
@@ -158,15 +195,17 @@ class Repo:
         if not safe_branch(branch):
             raise PawError(f"!branch:{branch}")
         p = self.den / "branches" / branch
+        if p.is_symlink():
+            raise PawError(f"!symlink:{branch}")
         if not p.exists():
             raise PawError(f"!no-branch:{branch}")
-        tip = p.read_text(encoding="utf-8").strip()
+        tip = read_text(p).strip()
         return tip or None
 
     def set_branch_tip(self, branch: str, snapshot_id: str) -> None:
         if not safe_branch(branch):
             raise PawError(f"!branch:{branch}")
-        (self.den / "branches" / branch).write_text(snapshot_id + "\n", encoding="utf-8")
+        write_text(self.den / "branches" / branch, snapshot_id + "\n")
 
     def head_snapshot_id(self) -> str | None:
         return self.branch_tip(self.current_branch())
@@ -198,8 +237,14 @@ class Repo:
     def store_blob(self, data: bytes) -> str:
         h = sha256_hex(data)
         p = self.den / "blobs" / h
+        if p.is_symlink():
+            raise PawError(f"!symlink:{h[:8]}")
+        if p.exists() and not p.is_file():
+            raise PawError(f"!blob:{h[:8]}")
         if not p.exists():
             tmp = p.with_suffix(".tmp")
+            if tmp.is_symlink():
+                raise PawError(f"!symlink:{tmp.name}")
             tmp.write_bytes(data)
             tmp.replace(p)
         return h
@@ -240,7 +285,7 @@ class Repo:
     # -- worktree ---------------------------------------------------------
     def ignore_patterns(self) -> list[str]:
         p = self.root / ".pawignore"
-        if not p.exists():
+        if p.is_symlink() or not p.exists():
             return []
         return [line.strip() for line in p.read_text(encoding="utf-8").splitlines()
                 if line.strip() and not line.strip().startswith("#")]
@@ -448,6 +493,9 @@ def op_checkout(repo: Repo, ref: str, force: bool = False) -> str:
 def op_verify(repo: Repo) -> list[str]:
     problems = []
     for snap_path in sorted((repo.den / "snapshots").glob("*.json")):
+        if snap_path.is_symlink():
+            problems.append(f"!symlink:{snap_path.stem[:8]}")
+            continue
         snap = read_json(snap_path, {})
         body = {k: v for k, v in snap.items() if k != "id"}
         if sha256_hex(canonical(body)) != snap_path.stem:
@@ -564,7 +612,7 @@ def main(argv: list[str] | None = None) -> int:
                 if not safe_branch(args.name): raise PawError(f"!branch:{args.name}")
                 if args.name in repo.branches(): raise PawError(f"!exists:{args.name}")
                 tip = repo.head_snapshot_id()
-                (repo.den / "branches" / args.name).write_text((tip + "\n") if tip else "", encoding="utf-8")
+                write_text(repo.den / "branches" / args.name, (tip + "\n") if tip else "")
                 print(f"+{args.name}")
             else:
                 for name in repo.branches():
@@ -574,7 +622,7 @@ def main(argv: list[str] | None = None) -> int:
         elif args.cmd == "show":
             sid = repo.resolve(args.ref)
             if human: print(json.dumps(repo.load_snapshot(sid), sort_keys=True, separators=(",", ":")))
-            else: print((repo.den / "snapshots" / f"{sid}.json").read_text().strip())
+            else: print(read_text(repo.den / "snapshots" / f"{sid}.json").strip())
         elif args.cmd == "verify":
             problems = op_verify(repo)
             print("\n".join(problems) if problems else "ok")

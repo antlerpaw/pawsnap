@@ -233,6 +233,70 @@ class PawSnapTest(unittest.TestCase):
             with self.assertRaises(PawError):
                 pawsnap.op_commit(self.repo, "evil", "t")
 
+    def test_den_metadata_symlink_writes_refused(self):
+        victim = self.root.parent / f"victim-{os.getpid()}.txt"
+        victim.write_text("victim\n")
+        self.addCleanup(lambda: victim.unlink(missing_ok=True))
+        self.write("a.txt", "v1\n")
+        self.commit_all("v1")
+        # branch tip link: commit must not write the snapshot id through it
+        branch = self.root / ".pawsnap/branches/main"
+        branch.unlink(); branch.symlink_to(victim)
+        with self.assertRaises(PawError):
+            self.repo.branch_tip("main")
+        with self.assertRaises(PawError):
+            self.repo.set_branch_tip("main", "0" * 64)
+        sid = sorted(p.stem for p in
+                     (self.root / ".pawsnap/snapshots").glob("*.json"))[0]
+        branch.unlink(); branch.write_text(sid + "\n")
+        # HEAD link: neither read nor write follows it
+        head = self.root / ".pawsnap/HEAD"
+        head.unlink(); head.symlink_to(victim)
+        with self.assertRaises(PawError):
+            self.repo.current_branch()
+        with self.assertRaises(PawError):
+            self.repo.set_head("main")
+        head.unlink(); head.write_text("main\n")
+        # basket tmp link: atomic-write temp must not clobber the target
+        tmp = self.root / ".pawsnap/basket.json.tmp"
+        tmp.symlink_to(victim)
+        with self.assertRaises(PawError):
+            self.repo.set_basket({})
+        tmp.unlink()
+        # blob tmp link and pre-planted blob link both refuse
+        data = b"new blob\n"
+        h = pawsnap.sha256_hex(data)
+        (self.root / ".pawsnap/blobs" / f"{h}.tmp").symlink_to(victim)
+        with self.assertRaises(PawError):
+            self.repo.store_blob(data)
+        (self.root / ".pawsnap/blobs" / f"{h}.tmp").unlink()
+        (self.root / ".pawsnap/blobs" / h).symlink_to(victim)
+        with self.assertRaises(PawError):
+            self.repo.store_blob(data)
+        self.assertEqual(victim.read_text(), "victim\n")
+
+    def test_init_and_snapshot_symlink_refused(self):
+        # init through a symlinked .pawsnap would write into the target
+        outside = Path(self.tmp.name) / "outside-den"
+        outside.mkdir()
+        target = Path(self.tmp.name) / "fresh"
+        target.mkdir()
+        (target / ".pawsnap").symlink_to(outside, target_is_directory=True)
+        with self.assertRaises(PawError):
+            Repo.init(target)
+        self.assertEqual(list(outside.iterdir()), [])
+        # a snapshot replaced by a link: load refuses, verify reports
+        self.write("a.txt", "v1\n")
+        snap = self.commit_all("v1")
+        snap_path = self.root / ".pawsnap/snapshots" / f"{snap['id']}.json"
+        keep = Path(self.tmp.name) / "keep.json"
+        keep.write_text(snap_path.read_text())
+        snap_path.unlink(); snap_path.symlink_to(keep)
+        with self.assertRaises(PawError):
+            self.repo.load_snapshot(snap["id"])
+        self.assertIn(f"!symlink:{snap['id'][:8]}",
+                      pawsnap.op_verify(self.repo))
+
     def test_cli_end_to_end(self):
         self.write("a.txt", "cli\n")
         self.assertEqual(pawsnap.main(["add", "."]), 0)
