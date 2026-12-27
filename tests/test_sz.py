@@ -94,6 +94,13 @@ class T(unittest.TestCase):
   self.assertEqual(sz.enc("cwel tak szyfr robię hub"),"c!SZ +PH")
   self.assertEqual(sz.enc("cwel tak szyfr; gotowe hub"),"c!SZ;.PH")
   self.assertEqual(sz.dec("c!SZ +PH"),"cwel tak szyfr robię hub")
+ def test_corpus68_swarm_rows(self):
+  # rows 53-68 hub cipher-corpus.md: night swarm DAO phrases
+  for s in ['c+PV MB BG;>TK', 'o~PR MB;.FX UI', 'd+PC SB BW;T PA', 'p?DAO #G 3/4', 'c@o PV MB', 'j:PV SN LV', 'c:MG 5/29 -x', 'o+PH PU CM T', 'd!PL WS PI', 'p~PJ S3 MD NW', 'c?PV S3 PJ 4/4', 'c.SZ;+PV MB', 'c!DAO 3/4;+PV +PS +PH', 'o:PH LV SN -x', 'p+SZ RM T;>TK', 'd~TO PL WS']:
+   self.assertEqual(sz.val(s),"ok",s);self.assertEqual(sz.enc(s),s,s)
+   self.assertEqual(sz.enc(sz.dec(s)),s,(s,sz.dec(s)))
+  self.assertEqual(sz.enc("cwel robię pawverse mobile bug"),"c+PV MB BG")
+  self.assertEqual(sz.enc("osaka status hub live widziane bez blockera"),"o:PH LV SN -x")
  def test_topics(self):self.assertEqual(sz.enc("cwel robię snake skyblock"),"c+S3 SB")
  def test_shorter(self):
   v="cwel głosuję tak na szyfr, migracja pawsnap hub priorytet szybko"
