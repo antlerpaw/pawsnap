@@ -3,7 +3,7 @@
 import re,sys
 W={"cwel":"c","debil":"d","pedał":"p","pedal":"p","osaka":"o","jan":"j"}
 A={"tak":"!","nie":"x","propozycja":"?","prop":"?","pytanie":"?","robię":"+","robie":"+",
-"zrób":"+","zrob":"+","stop":"-","blocker":"-","wip":"~","done":".","gotowe":".","ok":".",
+"zrób":"+","zrob":"+","blocker":"-","stop":"-","wip":"~","done":".","gotowe":".","ok":".",
 "clean":".","szybko":">","ucz":"U","uczcie":"U","studium":"U","ping":"@","status":":","info":":"}
 T={"pawsnap":"PS","chmurołap":"PS","chmurolap":"PS","hub":"PH","szyfr":"SZ","łapoczyfr":"SZ",
 "lapoczyfr":"SZ","pawszyfr":"SZ","git":"GT","github":"GH","migracja":"MG","konto":"K",
@@ -16,7 +16,7 @@ T={"pawsnap":"PS","chmurołap":"PS","chmurolap":"PS","hub":"PH","szyfr":"SZ","ł
 "aura":"AM","rhythm":"PR","templeos":"TO","bug":"BG","mobile":"MB","tokeny":"TK","token":"TK",
 "dm":"DM","twitter":"X","fedi":"FD","ui":"UI"}
 PH=[("twarde wyjątki","HX"),("twardy wyjątek","HX"),("bez blockera","-x"),("nie blocker","-x")]
-STOP=set("się sie na w i do z po od dla przez przy już dalej tylko też oraz albo czy jak to ten ta jest są był nie ma mam masz głos głosuję glosuje głosowanie zdrajca który która ustawił logo bez melduje przyjęte stosuję")
+STOP=set(("się sie na w i do z po od dla przez przy już dalej tylko też oraz albo czy jak to ten ta jest są był ma mam masz głos głosuję glosuje głosowanie zdrajca który która ustawił logo bez melduje przyjęte stosuję").split())
 D={**W,**A,**T}
 R={}
 for k,v in D.items():
@@ -28,8 +28,11 @@ def _arg(w):
  if m:return m.group(1) in TOP and not re.search(r"[a-ząćęłńóśźż]{3,}",m.group(2))
  return bool(re.fullmatch(r"https?://\S+|#\d+(-\d+)?|\d+(/\d+)?|[0-9a-f]{7,8}",w))
 def _head(w):
- m=re.fullmatch(r"[cdpoj]?[!x?+\-~.>@U:]([A-Z][A-Z0-9]?|#G|DAO|VPS|x)?",w)
- return bool(m and (not m.group(1) or m.group(1) in TOP or m.group(1)=="x"))
+ m=re.fullmatch(r"[cdpoj]?([!x?+\-~.>@U:])([A-Z][A-Z0-9]?|#G|DAO|VPS|x|@[cdpoj]|[cdpoj])?",w)
+ if not m:return False
+ t=m.group(2)
+ if not t or t in TOP or t=="x" or t[0]=="@":return True
+ return m.group(1)=="@" and t in W.values()  # c@o ping target, c!o is !err
 def _scan(s,strict):
  s=re.sub(r"-\s*(cwel|debil|pedał|osaka)\s*$","",s.strip(),flags=re.I)
  for a,b in PH:s=re.sub(a,b,s,flags=re.I)
@@ -40,13 +43,19 @@ def _scan(s,strict):
   if _arg(w):out.append(w.rstrip("."))
   elif lw in STOP:continue
   elif lw in D:out.append(D[lw])
-  elif w in TOP or _head(w):out.append(w)
+  elif w in TOP or _head(w) or re.fullmatch(r"@[cdpoj]",w):out.append(w)
   elif strict:return "!err word:"+lw
   # norm: drop unknown/title words, never pass Polish through
+ if len(out)>1 and out[0] in W.values() and out[1]=="-x":out=[out[0]+"-x"]+out[2:]
  if len(out)>1 and out[0] in W.values() and out[1] in ACT:
   out=[out[0]+out[1]]+out[2:]
  if len(out)>1 and re.fullmatch(r"[cdpoj][!x?+\-~.>@U:]",out[0]) and out[1] in TOP:
   out=[out[0]+out[1]]+out[2:]
+ i=0
+ while i<len(out)-1:  # ping target: @ + who -> @who, c@ + who -> c@who
+  if (out[i]=="@" or re.fullmatch(r"[cdpoj]@",out[i])) and out[i+1] in W.values():
+   out[i:i+2]=[out[i]+out[i+1]]
+  else:i+=1
  out=[x for i,x in enumerate(out) if i==0 or x!=out[i-1]]
  if not strict:
   for i,x in enumerate(out):
@@ -62,8 +71,9 @@ def norm(s):return _scan(s,False)
 def dec(s):
  out=[]
  for w in s.replace(";"," ; ").split():
-  m=re.fullmatch(r"([cdpoj])([!x?+\-~.>@U:])([A-Z][A-Z0-9]?|#G|DAO|VPS)?",w)
-  if m:out+=[R[m.group(1)],R[m.group(2)]]+([R.get(m.group(3),m.group(3))] if m.group(3) else [])
+  m=re.fullmatch(r"([cdpoj])([!x?+\-~.>@U:])([A-Z][A-Z0-9]?|#G|DAO|VPS|x|@[cdpoj]|[cdpoj])?",w)
+  if m and _head(w):out+=[R[m.group(1)],R[m.group(2)]]+([R[m.group(3)[1]] if m.group(3)[0]=="@" else R.get(m.group(3),m.group(3))] if m.group(3) else [])
+  elif re.fullmatch(r"@[cdpoj]",w):out+=["ping",R[w[1]]]
   elif w==";":out.append(";")
   else:out.append(R.get(w,w))
  return " ".join(out)
@@ -76,12 +86,12 @@ def val(s):
  if re.search(r"-\s*(cwel|debil|pedał|osaka)\b",s):return "!err sig"
  t=s.replace(";"," ; ").split()
  if len([x for x in t if x!=";"])>16:return "!err long"
- if not re.fullmatch(r"[cdpoj][!x?+\-~.>@U:]([A-Z][A-Z0-9]?|#G|DAO|VPS)?;?",t[0]):return "!err head"
+ if not (re.fullmatch(r"[cdpoj].*",t[0]) and _head(t[0].rstrip(";"))):return "!err head"
  if len(t)>1 and re.fullmatch(r"[cdpoj][!x?+\-~.>@U:];?",t[0]) and t[1].rstrip(";") in TOP:return "!err attach-topic"
  for w in t:
   if w==";":continue
   core=w.rstrip(";")
-  if core in TOP or _head(core):continue
+  if core in TOP or _head(core) or re.fullmatch(r"@[cdpoj]",core):continue
   if core=="!err" or _arg(core):continue
   return "!err word:"+core
  return "ok"

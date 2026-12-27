@@ -41,6 +41,23 @@ class T(unittest.TestCase):
    self.assertTrue(sz.norm(s).startswith("!err"),(s,sz.norm(s)))
   for s in ["cwel tak szyfr","osaka nie git","cwel robię snake skyblock"]:
    self.assertEqual(sz.val(sz.enc(s)),"ok",s)
+ def test_ping_target_no_blocker_stopwords(self):
+  # @who target: enc/val/dec parity, c!o stays !err
+  self.assertEqual(sz.enc("cwel ping osaka"),"c@o")
+  self.assertEqual(sz.enc("cwel ping osaka hub"),"c@o PH")
+  self.assertEqual(sz.enc("cwel tak szyfr ping debil"),"c!SZ @d")
+  self.assertEqual(sz.dec("c@o PH"),"cwel ping osaka hub")
+  self.assertEqual(sz.dec("c!SZ @d"),"cwel tak szyfr ping debil")
+  for s in ["c@o","c@o PH","c!SZ @o","c-x","o-x PH"]:
+   self.assertEqual(sz.val(s),"ok",s);self.assertEqual(sz.enc(s),s)
+  self.assertTrue(sz.val("c!o").startswith("!err"))
+  # -x as head topic: val head regex must match _head
+  self.assertEqual(sz.enc("cwel nie blocker"),"c-x")
+  self.assertEqual(sz.enc("cwel bez blockera"),"c-x")
+  # STOP is words, not a char set: się drops, lone who letter never drops
+  self.assertEqual(sz.enc("cwel tak szyfr się"),"c!SZ")
+  self.assertTrue(sz.enc("c!SZ c").startswith("!err"))
+  self.assertEqual(sz.enc("cwel nie szyfr"),"cxSZ")
  def test_topics(self):self.assertEqual(sz.enc("cwel robię snake skyblock"),"c+S3 SB")
  def test_shorter(self):
   v="cwel głosuję tak na szyfr, migracja pawsnap hub priorytet szybko"
