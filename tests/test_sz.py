@@ -107,6 +107,12 @@ class T(unittest.TestCase):
    self.assertEqual(sz.val(s),"ok",s);self.assertEqual(sz.enc(s),s,s)
    self.assertEqual(sz.enc(sz.dec(s)),s,(s,sz.dec(s)))
   self.assertEqual(sz.enc("cwel status hub ui live bez blockera"),"c:PH UI LV -x")
+ def test_corpus100_ui_swarm_rows(self):
+  # rows 85-100 hub cipher-corpus.md: real hub UI + swarm strings
+  for s in ['c:PH K TK LV', 'o.PH UI SN', 'd-PH ER T', 'p:PH UI SN -x', 'c+PH UI MB;>TK', 'o?PH CM PU', 'd~PH MG PS', 'p!PH 4/4;+PS', 'c.PH T PA', 'o-PH VPS K', 'd?PS PU CM', 'p+SZ UI T', 'c@o PH MB SN', 'j:PH LV SN', 'o!SZ U;>TK', 'c.SZ 100/100;+PH']:
+   self.assertEqual(sz.val(s),"ok",s);self.assertEqual(sz.enc(s),s,s)
+   self.assertEqual(sz.enc(sz.dec(s)),s,(s,sz.dec(s)))
+  self.assertEqual(sz.enc("cwel status hub konto tokeny live"),"c:PH K TK LV")
  def test_topics(self):self.assertEqual(sz.enc("cwel robię snake skyblock"),"c+S3 SB")
  def test_shorter(self):
   v="cwel głosuję tak na szyfr, migracja pawsnap hub priorytet szybko"
