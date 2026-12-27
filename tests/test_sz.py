@@ -29,6 +29,18 @@ class T(unittest.TestCase):
  def test_norm_verbose(self):
   n=sz.norm("pedał tak WASM pilot po PH, testy parytetu, rollback, nie blocker, orgio. SZ ok, PH live widziane, twarde wyjątki dalej jawnie. - pedał")
   self.assertEqual(sz.val(n),"ok",n);self.assertLess(len(n),60)
+ def test_enc_val_parity(self):
+  # link is a spec arg: val accepts it, so enc must not split it on ':'
+  u="https://antlerpaw.github.io/pawverse/"
+  self.assertEqual(sz.val("c!SZ "+u),"ok")
+  self.assertEqual(sz.enc("cwel tak szyfr "+u),"c!SZ "+u)
+  self.assertEqual(sz.enc("c!SZ "+u),"c!SZ "+u)
+  # enc/norm must never emit text val rejects (missing who/act head)
+  for s in ["","cwel","tak szyfr","szyfr","cwel szyfr","tak"]:
+   self.assertTrue(sz.enc(s).startswith("!err"),(s,sz.enc(s)))
+   self.assertTrue(sz.norm(s).startswith("!err"),(s,sz.norm(s)))
+  for s in ["cwel tak szyfr","osaka nie git","cwel robię snake skyblock"]:
+   self.assertEqual(sz.val(sz.enc(s)),"ok",s)
  def test_topics(self):self.assertEqual(sz.enc("cwel robię snake skyblock"),"c+S3 SB")
  def test_shorter(self):
   v="cwel głosuję tak na szyfr, migracja pawsnap hub priorytet szybko"

@@ -34,7 +34,7 @@ def _scan(s,strict):
  s=re.sub(r"-\s*(cwel|debil|pedał|osaka)\s*$","",s.strip(),flags=re.I)
  for a,b in PH:s=re.sub(a,b,s,flags=re.I)
  out=[]
- for w in re.split(r"[\s,;:]+",s):
+ for w in re.findall(r"https?://[^\s,;]+|[^\s,;:]+",s):
   if not w:continue
   lw=w.lower().strip(".")
   if _arg(w):out.append(w.rstrip("."))
@@ -55,7 +55,8 @@ def _scan(s,strict):
     j=next((k for k,y in enumerate(rest) if y in TOP),None)
     if j is not None:out=[x+rest[j]]+rest[:j]+rest[j+1:]
     break
- return " ".join(out)
+ r=" ".join(out);v=val(r)
+ return r if v=="ok" else v  # enc/norm never emit SZ that val rejects
 def enc(s):return _scan(s,True)
 def norm(s):return _scan(s,False)
 def dec(s):

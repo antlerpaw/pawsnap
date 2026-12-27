@@ -8,4 +8,4 @@ S3 PJ BW SB PC PL PN PO SH AM PR TO BG MB TK=snake puppygirl bedwars skyblock pa
 arg:topic +topic -topic -x #id #a-b n/n K=v link hex only;<=120c/16tok
 legacy:łapoczyfr=SZ chmurołap=PS;g/ok/>>/own=!err
 ex:`c!SZ 3/4` `o-GT +PH K` `d~MG T=19/19` `p!WS PI PH;T PA;RB;-x;.SZ;PH LV SN;HX`
-sz.py:`./sz.py cwel tak szyfr`->`c!SZ`;unknown=!err;d/v/n/-H=decode/validate/norm/human
+sz.py:`./sz.py cwel tak szyfr`->`c!SZ`;unknown/bad-head=!err,link kept;d/v/n/-H=decode/validate/norm/human
