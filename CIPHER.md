@@ -10,4 +10,4 @@ old:łapoczyfr=SZ chmurołap=PS;g/ok/>>/own=!err
 ex:c!SZ 3/4 o-GT +PH K c@o PH c-x c!SZ;+PH;.PS
 sz.py:cwel tak szyfr->c!SZ;+PH dec=robię hub,enc(dec)=itself;unknown/empty-cl=!err;d/v/n/-H
 study:`c!SZ U` ack;SZ-only;verbose=!err
-corpus68:hub cipher.md
+corpus84:hub cipher.md
