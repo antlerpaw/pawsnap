@@ -85,6 +85,15 @@ class T(unittest.TestCase):
   for s in ["c!SZ;;PH","c!SZ;",";c!SZ","c!SZ T=28/28/1"]:
    self.assertTrue(sz.val(s).startswith("!err"),s)
    self.assertTrue(sz.enc(s).startswith("!err"),s)
+ def test_signed_topic_roundtrip(self):
+  # bare act+topic glues (+ PH -> +PH); dec expands, enc(dec)=itself
+  for s in ["c!SZ +PH -PS ~PV .TO >MB xGT !DAO ?K :PH UPI @DM",
+            "c!SZ;+PH;.PS;-x","c+PH;.SZ","p:KP kp0;+KE","o!AM p+ c+ d+T #G >TK","c!SZ p+PH d!"]:
+   self.assertEqual(sz.val(s),"ok",s);self.assertEqual(sz.enc(s),s,s)
+   self.assertEqual(sz.enc(sz.dec(s)),s,(s,sz.dec(s)))
+  self.assertEqual(sz.enc("cwel tak szyfr robię hub"),"c!SZ +PH")
+  self.assertEqual(sz.enc("cwel tak szyfr; gotowe hub"),"c!SZ;.PH")
+  self.assertEqual(sz.dec("c!SZ +PH"),"cwel tak szyfr robię hub")
  def test_topics(self):self.assertEqual(sz.enc("cwel robię snake skyblock"),"c+S3 SB")
  def test_shorter(self):
   v="cwel głosuję tak na szyfr, migracja pawsnap hub priorytet szybko"

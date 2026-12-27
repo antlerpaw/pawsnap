@@ -54,6 +54,15 @@ def _scan(s,strict):
  if len(out)>1 and re.fullmatch(r"[cdpoj][!x?+\-~.>@U:]",out[0]) and out[1] in TOP:
   out=[out[0]+out[1]]+out[2:]
  i=0
+ while i<len(out)-1:  # who+act anywhere: p + -> p+, then p+ PH -> p+PH
+  if out[i] in W.values() and out[i+1] in ACT:out[i:i+2]=[out[i]+out[i+1]]
+  elif re.fullmatch(r"[cdpoj][!x?+\-~.>@U:]",out[i]) and out[i+1] in TOP:out[i:i+2]=[out[i]+out[i+1]]
+  else:i+=1
+ i=0
+ while i<len(out)-1:  # bare act+topic -> signed topic: + PH -> +PH
+  if out[i] in ACT and out[i+1] in TOP:out[i:i+2]=[out[i]+out[i+1]]
+  else:i+=1
+ i=0
  while i<len(out)-1:  # ping target: @ + who -> @who, c@ + who -> c@who
   if (out[i]=="@" or re.fullmatch(r"[cdpoj]@",out[i])) and out[i+1] in W.values():
    out[i:i+2]=[out[i]+out[i+1]]
@@ -79,6 +88,7 @@ def dec(s):
   elif w=="-x":out+=["bez","blockera"]
   elif m and _head(w):out+=[R[m.group(1)],R[m.group(2)]]+([R[m.group(3)[1]] if m.group(3)[0]=="@" else R.get(m.group(3),m.group(3))] if m.group(3) else [])
   elif re.fullmatch(r"@[cdpoj]",w):out+=["ping",R[w[1]]]
+  elif len(w)>1 and w[0] in ACT and w[1:] in TOP:out+=[R[w[0]],R[w[1:]]]
   elif w==";":out.append(";")
   else:out.append(R.get(w,w))
  return " ".join(out)

@@ -7,7 +7,7 @@ WS PI PA RB LV SN HX OR FX ER LK NW OL MD EN UI=wasm pilot parytet rollback live
 S3 PJ BW SB PC PL PN PO PV SH AM PR TO BG MB TK KP KE=snake puppygirl bedwars skyblock pawcraft pawlang pawnu pawos pawverse shell aura rhythm templeos bug mobile tokeny kara-p kara-e
 arg:topic +-topic -x @who(c@o=ping) #id #a-b n/n K=v link hex kp<n> ke<n>;<=120c/16tok
 old:łapoczyfr=SZ chmurołap=PS;g/ok/>>/own=!err
-ex:c!SZ 3/4 o-GT +PH K c@o PH c-x d~MG T=19/19
-sz.py:cwel tak szyfr->c!SZ;unknown/bad-head/empty-cl=!err;d/v/n/-H=dec/val/norm/human
-study:`c!SZ U` ack;SZ-only DM+#G+Jan;verbose=!err
-corpus:hub cipher.md
+ex:c!SZ 3/4 o-GT +PH K c@o PH c-x c!SZ;+PH;.PS
+sz.py:cwel tak szyfr->c!SZ;+PH dec=robię hub,enc(dec)=itself;unknown/empty-cl=!err;d/v/n/-H
+study:`c!SZ U` ack;SZ-only;verbose=!err
+corpus52:hub cipher.md
