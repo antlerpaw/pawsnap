@@ -91,6 +91,34 @@ def safe_hash(h) -> bool:
         and all(c in "0123456789abcdef" for c in h)
 
 
+def snap_doc_ok(doc) -> bool:
+    """Snapshot field types, shared by load and verify so a crafted
+    hash-correct doc cannot crash expand (huge t, short o) or verify
+    clean while load refuses it. v1 long and v2 short both pass."""
+    if not isinstance(doc, dict):
+        return False
+    files = doc.get("f", doc.get("files", {}))
+    parents = doc.get("p", doc.get("parents", []))
+    t = doc.get("t")
+    origin_ok = all(
+        (isinstance(v, list) and len(v) == 2
+         and all(isinstance(x, str) for x in v))
+        or (isinstance(v, dict)
+            and all(isinstance(x, str) for x in v.values()))
+        for k in ("o", "origin") if k in doc for v in (doc[k],))
+    return isinstance(files, dict) \
+        and all(isinstance(h, str) for h in files.values()) \
+        and isinstance(parents, list) \
+        and all(safe_hash(p) for p in parents) \
+        and all(isinstance(doc.get(k, ""), str)
+                for k in ("m", "message", "a", "author", "b", "branch",
+                          "time")) \
+        and ("t" not in doc or (isinstance(t, int)
+                                and not isinstance(t, bool)
+                                and 0 <= t <= 253402300799)) \
+        and origin_ok
+
+
 def safe_branch(name: str) -> bool:
     return bool(name) and name != "HEAD" and ".." not in name \
         and all(c.isalnum() or c in "._-" for c in name) \
@@ -118,6 +146,8 @@ def write_text(path: Path, text: str) -> None:
 def read_text(path: Path) -> str:
     if path.is_symlink() or path.parent.is_symlink():
         raise PawError(f"!symlink:{path.name}")
+    if not path.is_file():
+        raise PawError(f"!no-file:{path.name}")
     return path.read_text(encoding="utf-8")
 
 
@@ -250,23 +280,15 @@ class Repo:
         if len(matches) > 1:
             raise PawError(f"!ambig:{snapshot_id}")
         doc = read_json(self.den / "snapshots" / f"{matches[0]}.json", {})
-        files = doc.get("f", doc.get("files", {})) if isinstance(doc, dict) else None
-        parents = doc.get("p", doc.get("parents", [])) if isinstance(doc, dict) else None
         # the filename is the id, and the id is the hash of the doc:
         # a renamed or edited snapshot must refuse on every read path
         # (log/show/checkout/commit-parent/push), not only in verify.
-        # Field types are checked too, so a crafted doc cannot crash
-        # history or smuggle a non-hash parent/blob past the readers.
-        if not isinstance(doc, dict) or not safe_hash(matches[0]) \
+        # Field types are checked too (snap_doc_ok), so a crafted doc
+        # cannot crash history or smuggle a bad parent/blob/time/origin
+        # past the readers.
+        if not snap_doc_ok(doc) or not safe_hash(matches[0]) \
                 or sha256_hex(canonical(
-                    {k: v for k, v in doc.items() if k != "id"})) != matches[0] \
-                or not isinstance(files, dict) \
-                or not all(isinstance(h, str) for h in files.values()) \
-                or not isinstance(parents, list) \
-                or not all(safe_hash(p) for p in parents) \
-                or not all(isinstance(doc.get(k, ""), str)
-                           for k in ("m", "message", "a", "author",
-                                     "b", "branch")):
+                    {k: v for k, v in doc.items() if k != "id"})) != matches[0]:
             raise PawError(f"!snap:{matches[0][:8]}")
         return expand(doc, matches[0])
 
@@ -588,7 +610,7 @@ def op_verify(repo: Repo) -> list[str]:
             problems.append(f"!basket-hash:{rel}")
             continue
         blob = repo.den / "blobs" / h
-        if blob.is_symlink() or not blob.exists() \
+        if blob.is_symlink() or not blob.is_file() \
                 or sha256_hex(blob.read_bytes()) != h:
             problems.append(f"!basket-blob:{rel}")
     for snap_path in sorted((repo.den / "snapshots").glob("*.json")):
@@ -605,7 +627,7 @@ def op_verify(repo: Repo) -> list[str]:
             problems.append(f"!snap:{snap_path.stem[:8]}")
             continue
         body = {k: v for k, v in snap.items() if k != "id"}
-        if not safe_hash(snap_path.stem) \
+        if not safe_hash(snap_path.stem) or not snap_doc_ok(snap) \
                 or sha256_hex(canonical(body)) != snap_path.stem:
             problems.append(f"!snap:{snap_path.stem[:8]}")
         parents = snap.get("p", snap.get("parents", []))
@@ -623,7 +645,7 @@ def op_verify(repo: Repo) -> list[str]:
                 problems.append(f"!blob-hash:{rel}")
                 continue
             blob = repo.den / "blobs" / h
-            if blob.is_symlink() or not blob.exists():
+            if blob.is_symlink() or not blob.is_file():
                 problems.append(f"!no-blob:{h[:8]}:{rel}")
             elif sha256_hex(blob.read_bytes()) != h:
                 problems.append(f"!blob:{h[:8]}:{rel}")

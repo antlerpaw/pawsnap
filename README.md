@@ -8,3 +8,4 @@ ex: `paw i x;cd x;echo woof>a;paw a .;paw c first;paw s;paw l;paw v`
 v checks HEAD, branch tips, basket, parents, snapshot ids, blobs: dangling/crafted state never verifies clean. Blob bytes must hash to their name on commit/read/checkout/diff/push; ghost or corrupt staged blob never commits, re-add repairs a corrupt blob.
 Snapshot id must hash-match its doc on every read (log/show/checkout/branch/push), not only verify; crafted field types refuse instead of crashing.
 den.json marker validated on find/verify: crafted, future-format, symlink or non-file marker refuses (v1 {"format":1} and hub {"f":2,"o":owner} still open).
+Snapshot t/o fields validated on load+verify: huge/bool/string time and short/typed origin refuse, never crash or verify clean; verify reports blob-dir and missing HEAD.

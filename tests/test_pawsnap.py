@@ -482,6 +482,59 @@ class PawSnapTest(unittest.TestCase):
             self.assertEqual(Repo.find(self.root).root, self.root.resolve())
             self.assertEqual(pawsnap.op_verify(self.repo), [])
 
+    def test_snapshot_time_origin_fields_and_verify_parity(self):
+        self.write("a.txt", "v1\n")
+        snap = self.commit_all("v1")
+        # hash-correct crafted docs: load refuses with PawError (no
+        # OSError/IndexError crash in expand) and verify reports the
+        # same doc instead of verifying clean
+        for bad in ({"m": "x", "a": "t", "t": 10**18, "f": snap["files"]},
+                    {"m": "x", "a": "t", "t": -1, "f": snap["files"]},
+                    {"m": "x", "a": "t", "t": True, "f": snap["files"]},
+                    {"m": "x", "a": "t", "t": "now", "f": snap["files"]},
+                    {"m": "x", "a": "t", "t": 1, "f": snap["files"],
+                     "o": ["only"]},
+                    {"m": "x", "a": "t", "t": 1, "f": snap["files"],
+                     "o": [42, None]},
+                    {"m": "x", "a": "t", "t": 1, "f": snap["files"],
+                     "o": None},
+                    {"m": ["x"], "a": "t", "t": 1, "f": snap["files"]},
+                    {"m": "x", "a": "t", "t": 1, "f": snap["files"],
+                     "p": "x"}):
+            sid = pawsnap.sha256_hex(pawsnap.canonical(bad))
+            pawsnap.write_json(
+                self.root / ".pawsnap/snapshots" / f"{sid}.json", bad)
+            with self.assertRaises(PawError, msg=str(bad)):
+                self.repo.load_snapshot(sid)
+            self.assertIn(f"!snap:{sid[:8]}",
+                          pawsnap.op_verify(self.repo), str(bad))
+            (self.root / ".pawsnap/snapshots" / f"{sid}.json").unlink()
+        # real origin pair and boundary time still load and verify
+        good = {"m": "x", "a": "t", "t": 253402300799,
+                "f": snap["files"], "o": ["0" * 40, "pawsnap"]}
+        sid = pawsnap.sha256_hex(pawsnap.canonical(good))
+        pawsnap.write_json(
+            self.root / ".pawsnap/snapshots" / f"{sid}.json", good)
+        self.assertEqual(self.repo.load_snapshot(sid)["origin"]["commit"],
+                         "0" * 40)
+        self.assertEqual(pawsnap.op_verify(self.repo), [])
+        (self.root / ".pawsnap/snapshots" / f"{sid}.json").unlink()
+        # verify reports, never crashes: blob dir squatting, no HEAD
+        h = snap["files"]["a.txt"]
+        blob = self.root / ".pawsnap/blobs" / h
+        blob.unlink(); blob.mkdir()
+        probs = pawsnap.op_verify(self.repo)
+        self.assertIn("!basket-blob:a.txt", probs)
+        self.assertTrue(any(x.startswith("!no-blob:") for x in probs))
+        blob.rmdir(); blob.write_bytes(b"v1\n")
+        head = self.root / ".pawsnap/HEAD"
+        head.unlink()
+        self.assertIn("!no-file:HEAD", pawsnap.op_verify(self.repo))
+        with self.assertRaises(PawError):
+            pawsnap.status(self.repo)
+        head.write_text("main\n")
+        self.assertEqual(pawsnap.op_verify(self.repo), [])
+
     def test_cli_end_to_end(self):
         self.write("a.txt", "cli\n")
         self.assertEqual(pawsnap.main(["add", "."]), 0)
