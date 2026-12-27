@@ -19,6 +19,13 @@ class T(unittest.TestCase):
             "c! SZ ok!!!!","d! SZ\n\n- debil","cgSZ","c!SZ "+"PH "*20]:
    self.assertTrue(sz.val(s).startswith("!err"),s)
  def test_unknown_never_leaks(self):self.assertTrue(sz.enc("cwel tak nieznane").startswith("!err"))
+ def test_unknown_topic_rejected(self):
+  for s in ["c!PV","c!SZ PV","c!SZ ZZ QQ","c!SZ +PV","c!SZ ZZ=1","c!SZ >ZZ"]:
+   self.assertTrue(sz.val(s).startswith("!err"),s)
+   self.assertTrue(sz.enc(s).startswith("!err"),s)
+  self.assertTrue(sz.val("c@DM p").startswith("!err"))
+  for s in ["c!PC PL PR","c:SZ NW SN LV UI MD ER","c.SZ 094f691","c!SZ K=2 #1035"]:
+   self.assertEqual(sz.val(s),"ok",s)
  def test_norm_verbose(self):
   n=sz.norm("pedał tak WASM pilot po PH, testy parytetu, rollback, nie blocker, orgio. SZ ok, PH live widziane, twarde wyjątki dalej jawnie. - pedał")
   self.assertEqual(sz.val(n),"ok",n);self.assertLess(len(n),60)

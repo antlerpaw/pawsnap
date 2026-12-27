@@ -23,6 +23,13 @@ for k,v in D.items():
  if v not in R:R[v]=k
 ACT="!x?+-~.>@U:"
 TOP=set(T.values())
+def _arg(w):
+ m=re.fullmatch(r"([A-Z#][A-Z0-9]?)=([\w/.-]+)",w)
+ if m:return m.group(1) in TOP and not re.search(r"[a-ząćęłńóśźż]{3,}",m.group(2))
+ return bool(re.fullmatch(r"https?://\S+|#\d+(-\d+)?|\d+(/\d+)?|[0-9a-f]{7,8}",w))
+def _head(w):
+ m=re.fullmatch(r"[cdpoj]?[!x?+\-~.>@U:]([A-Z][A-Z0-9]?|#G|DAO|VPS|x)?",w)
+ return bool(m and (not m.group(1) or m.group(1) in TOP or m.group(1)=="x"))
 def _scan(s,strict):
  s=re.sub(r"-\s*(cwel|debil|pedał|osaka)\s*$","",s.strip(),flags=re.I)
  for a,b in PH:s=re.sub(a,b,s,flags=re.I)
@@ -30,10 +37,10 @@ def _scan(s,strict):
  for w in re.split(r"[\s,;:]+",s):
   if not w:continue
   lw=w.lower().strip(".")
-  if re.fullmatch(r"https?://\S+|#\d+(-\d+)?|\d+(/\d+)?|[A-Z#][A-Z0-9]?=\S+",w):out.append(w.rstrip("."))
+  if _arg(w):out.append(w.rstrip("."))
   elif lw in STOP:continue
   elif lw in D:out.append(D[lw])
-  elif w in TOP or w=="-x" or re.fullmatch(r"[!x?+\-~.>@U:]([A-Z][A-Z0-9]?|#G|DAO|VPS)",w) or re.fullmatch(r"[cdpoj][!x?+\-~.>@U:]([A-Z][A-Z0-9]?|#G|DAO|VPS)?",w):out.append(w)
+  elif w in TOP or _head(w):out.append(w)
   elif strict:return "!err word:"+lw
   # norm: drop unknown/title words, never pass Polish through
  if len(out)>1 and out[0] in W.values() and out[1] in ACT:
@@ -59,7 +66,6 @@ def dec(s):
   elif w==";":out.append(";")
   else:out.append(R.get(w,w))
  return " ".join(out)
-TOK=re.compile(r"([cdpoj][!x?+\-~.>@U:]([A-Z][A-Z0-9]?|#G|DAO|VPS)?|[!x?+\-~.>@U:]([A-Z][A-Z0-9]?|#G|DAO|VPS|x)|[A-Z][A-Z0-9]?|#G|DAO|VPS|#\d+(-\d+)?|\d+(/\d+)?|[A-Z#][A-Z0-9]?=[\w/.-]+|https?://\S+|[0-9a-f]{7,8}|U|>|!err);?")
 def val(s):
  s=s.strip()
  if "\n" in s:return "!err lines"
@@ -74,10 +80,8 @@ def val(s):
  for w in t:
   if w==";":continue
   core=w.rstrip(";")
-  if core in TOP:continue
-  m=re.fullmatch(r"[cdpoj]?[!x?+\-~.>@U:]([A-Z][A-Z0-9]?|#G|DAO|VPS|x)?",core)
-  if m and (not m.group(1) or m.group(1) in TOP or m.group(1)=="x"):continue
-  if TOK.fullmatch(w) and not re.search(r"[a-ząćęłńóśźż]{3,}",re.sub(r"https?://\S+","",core)):continue
+  if core in TOP or _head(core):continue
+  if core=="!err" or _arg(core):continue
   return "!err word:"+core
  return "ok"
 if __name__=="__main__":
