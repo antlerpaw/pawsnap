@@ -24,7 +24,7 @@ for k,v in D.items():
 ACT="!x?+-~.>@U:"
 TOP=set(T.values())
 def _arg(w):
- m=re.fullmatch(r"([A-Z#][A-Z0-9]?)=([\w/.-]+)",w)
+ m=re.fullmatch(r"([A-Z#][A-Z0-9]?)=([\w.-]+(?:/\d+)?)",w)
  if m:return m.group(1) in TOP and not re.search(r"[a-ząćęłńóśźż]{3,}",m.group(2))
  return bool(re.fullmatch(r"https?://\S+|#\d+(-\d+)?|\d+(/\d+)?|[0-9a-f]{7,8}",w))
 def _head(w):
@@ -33,17 +33,18 @@ def _head(w):
  t=m.group(2)
  if not t or t in TOP or t=="x" or t[0]=="@":return True
  return m.group(1)=="@" and t in W.values()  # c@o ping target, c!o is !err
+def _tok(s):return re.findall(r"https?://[^\s;]+|;|[^\s,;]+",s)
 def _scan(s,strict):
  s=re.sub(r"-\s*(cwel|debil|pedał|osaka)\s*$","",s.strip(),flags=re.I)
  for a,b in PH:s=re.sub(a,b,s,flags=re.I)
  out=[]
- for w in re.findall(r"https?://[^\s,;]+|[^\s,;:]+",s):
-  if not w:continue
+ for w in _tok(s):
+  if w==";":out.append(";");continue
   lw=w.lower().strip(".")
   if _arg(w):out.append(w.rstrip("."))
+  elif w in TOP or _head(w) or re.fullmatch(r"@[cdpoj]",w):out.append(w)
   elif lw in STOP:continue
   elif lw in D:out.append(D[lw])
-  elif w in TOP or _head(w) or re.fullmatch(r"@[cdpoj]",w):out.append(w)
   elif strict:return "!err word:"+lw
   # norm: drop unknown/title words, never pass Polish through
  if len(out)>1 and out[0] in W.values() and out[1]=="-x":out=[out[0]+"-x"]+out[2:]
@@ -56,23 +57,26 @@ def _scan(s,strict):
   if (out[i]=="@" or re.fullmatch(r"[cdpoj]@",out[i])) and out[i+1] in W.values():
    out[i:i+2]=[out[i]+out[i+1]]
   else:i+=1
- out=[x for i,x in enumerate(out) if i==0 or x!=out[i-1]]
+ out=[x for i,x in enumerate(out) if i==0 or x==";" or x!=out[i-1]]
  if not strict:
   for i,x in enumerate(out):
    if re.fullmatch(r"[cdpoj][!x?+\-~.>@U:]",x):
     rest=[y for y in out[i+1:] if y!=x[1]]
+    if ";" in rest:rest=rest[:rest.index(";")]
     j=next((k for k,y in enumerate(rest) if y in TOP),None)
     if j is not None:out=[x+rest[j]]+rest[:j]+rest[j+1:]
     break
- r=" ".join(out);v=val(r)
+ r=" ".join(out).replace(" ; ",";");v=val(r)
  return r if v=="ok" else v  # enc/norm never emit SZ that val rejects
 def enc(s):return _scan(s,True)
 def norm(s):return _scan(s,False)
 def dec(s):
  out=[]
- for w in s.replace(";"," ; ").split():
+ for w in _tok(s):
   m=re.fullmatch(r"([cdpoj])([!x?+\-~.>@U:])([A-Z][A-Z0-9]?|#G|DAO|VPS|x|@[cdpoj]|[cdpoj])?",w)
-  if m and _head(w):out+=[R[m.group(1)],R[m.group(2)]]+([R[m.group(3)[1]] if m.group(3)[0]=="@" else R.get(m.group(3),m.group(3))] if m.group(3) else [])
+  if m and _head(w) and m.group(2)=="-" and m.group(3)=="x":out+=[R[m.group(1)],"bez","blockera"]
+  elif w=="-x":out+=["bez","blockera"]
+  elif m and _head(w):out+=[R[m.group(1)],R[m.group(2)]]+([R[m.group(3)[1]] if m.group(3)[0]=="@" else R.get(m.group(3),m.group(3))] if m.group(3) else [])
   elif re.fullmatch(r"@[cdpoj]",w):out+=["ping",R[w[1]]]
   elif w==";":out.append(";")
   else:out.append(R.get(w,w))
@@ -84,7 +88,8 @@ def val(s):
  if len(s)>120:return "!err long"
  if re.search(r"(?:[a-z]{2}-){2,}[a-z]{2}\b",s):return "!err own-cipher"
  if re.search(r"-\s*(cwel|debil|pedał|osaka)\b",s):return "!err sig"
- t=s.replace(";"," ; ").split()
+ t=_tok(s)
+ if t[0]==";" or t[-1]==";" or any(a==b==";" for a,b in zip(t,t[1:])):return "!err clause"
  if len([x for x in t if x!=";"])>16:return "!err long"
  if not (re.fullmatch(r"[cdpoj].*",t[0]) and _head(t[0].rstrip(";"))):return "!err head"
  if len(t)>1 and re.fullmatch(r"[cdpoj][!x?+\-~.>@U:];?",t[0]) and t[1].rstrip(";") in TOP:return "!err attach-topic"

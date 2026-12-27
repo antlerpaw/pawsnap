@@ -58,6 +58,17 @@ class T(unittest.TestCase):
   self.assertEqual(sz.enc("cwel tak szyfr się"),"c!SZ")
   self.assertTrue(sz.enc("c!SZ c").startswith("!err"))
   self.assertEqual(sz.enc("cwel nie szyfr"),"cxSZ")
+ def test_roundtrip_parity(self):
+  # val-ok must enc to itself: : status head, ;clause kept glued, link
+  # with comma kept, PO topic not eaten by STOP word "po"
+  for s in ["c:PS T=28/28","c!SZ;PH","c!SZ;+PH","c!SZ;-x","c-x PH",
+            "d~SH PO PN","c!SZ https://x.y/a,b",
+            "p!WS PI PH;T PA;RB;-x;.SZ;PH LV SN;HX"]:
+   self.assertEqual(sz.val(s),"ok",s);self.assertEqual(sz.enc(s),s,s)
+   self.assertEqual(sz.enc(sz.dec(s)),s,s)
+  for s in ["c!SZ;;PH","c!SZ;",";c!SZ","c!SZ T=28/28/1"]:
+   self.assertTrue(sz.val(s).startswith("!err"),s)
+   self.assertTrue(sz.enc(s).startswith("!err"),s)
  def test_topics(self):self.assertEqual(sz.enc("cwel robię snake skyblock"),"c+S3 SB")
  def test_shorter(self):
   v="cwel głosuję tak na szyfr, migracja pawsnap hub priorytet szybko"
