@@ -142,7 +142,7 @@ class PawSnapTest(unittest.TestCase):
         blob = next((self.root / ".pawsnap" / "blobs").iterdir())
         blob.write_bytes(b"tampered")
         problems = pawsnap.op_verify(self.repo)
-        self.assertTrue(any("corrupt blob" in p for p in problems))
+        self.assertTrue(any(p.startswith("!blob:") for p in problems))
 
     def test_cli_end_to_end(self):
         self.write("a.txt", "cli\n")
@@ -160,3 +160,35 @@ class PawSnapTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+class CipherTest(unittest.TestCase):
+    setUp = PawSnapTest.setUp; tearDown = PawSnapTest.tearDown
+    write = PawSnapTest.write; commit_all = PawSnapTest.commit_all
+    def test_v2_doc_short_no_id(self):
+        self.write("a.txt", "woof\n"); snap = self.commit_all("first")
+        raw = (self.root / ".pawsnap/snapshots" / f"{snap['id']}.json").read_text()
+        self.assertNotIn('"id"', raw); self.assertNotIn('"files"', raw)
+        self.assertIn('"f":', raw); self.assertLess(len(raw), 190)
+        self.assertEqual(self.repo.load_snapshot(snap["id"])["message"], "first")
+
+    def test_aliases_terse(self):
+        import contextlib, io
+        def run(*a):
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf): rc = pawsnap.main(list(a))
+            return rc, buf.getvalue()
+        self.write("a.txt", "x\n")
+        self.assertEqual(run("a", "."), (0, "+a.txt\n"))
+        rc, out = run("c", "msg", "here"); self.assertEqual((rc, len(out.strip())), (0, 8))
+        self.assertEqual(run("s"), (0, ".\n")); self.assertEqual(run("v"), (0, "ok\n"))
+        self.assertEqual(run("?")[1].count("\n"), 1)
+        self.assertTrue(run("l")[1].endswith("msg here\n"))
+
+    def test_v1_doc_still_verifies(self):
+        self.write("a.txt", "x\n"); snap = self.commit_all("v2")
+        doc = {"parents": [], "branch": "main", "message": "v1", "author": "t",
+               "time": "2026-01-01T00:00:00Z", "files": snap["files"]}
+        sid = pawsnap.sha256_hex(pawsnap.canonical(doc)); doc["id"] = sid
+        pawsnap.write_json(self.root / ".pawsnap/snapshots" / f"{sid}.json", doc)
+        self.assertEqual(pawsnap.op_verify(self.repo), [])
+        self.assertEqual(self.repo.load_snapshot(sid)["message"], "v1")

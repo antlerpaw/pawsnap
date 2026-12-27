@@ -31,10 +31,15 @@ import json
 import os
 import sys
 import time
+import base64
+import urllib.request
 from pathlib import Path
 
 DEN = ".pawsnap"
-FORMAT = 1
+FORMAT = 2
+ALIAS={"i":"init","a":"add","s":"status","c":"commit","l":"log","d":"diff","b":"branch","o":"checkout","w":"show","v":"verify","p":"push"}
+SHORT={"p":"parents","b":"branch","m":"message","a":"author","t":"time","f":"files","o":"origin"}
+HELP="i[path] a<path..> s c<msg> l[ref] d[-s][a b] b[name] o<ref>[-f] w[ref] v p<hub/den> ? -H"
 DEFAULT_BRANCH = "main"
 ALWAYS_SKIP = {DEN, ".git", "__pycache__"}
 
@@ -58,6 +63,18 @@ def canonical(obj) -> bytes:
 def now_iso() -> str:
     return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
 
+def expand(doc: dict, sid: str) -> dict:
+    """v2 short / v1 long -> long dict (compat API)."""
+    if "f" in doc or "m" in doc:
+        out={"id":sid,"parents":doc.get("p",[]),"branch":doc.get("b","main"),
+             "message":doc.get("m",""),"author":doc.get("a",""),
+             "time":time.strftime("%Y-%m-%dT%H:%M:%SZ",time.gmtime(doc["t"])) if isinstance(doc.get("t"),int) else doc.get("t",""),
+             "files":doc.get("f",{})}
+        if "o" in doc:
+            o=doc["o"]; out["origin"]={"vcs":"git","commit":o[0],"source_repo":o[1]} if isinstance(o,list) else o
+        return out
+    return {**doc,"id":sid}
+
 
 def read_json(path: Path, default):
     if not path.exists():
@@ -68,7 +85,7 @@ def read_json(path: Path, default):
 def write_json(path: Path, obj) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(path.suffix + ".tmp")
-    tmp.write_text(json.dumps(obj, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    tmp.write_text(json.dumps(obj,sort_keys=True,separators=(",",":"))+"\n",encoding="utf-8")
     tmp.replace(path)
 
 
@@ -88,7 +105,7 @@ class Repo:
         for candidate in [here, *here.parents]:
             if (candidate / DEN / "den.json").exists():
                 return cls(candidate)
-        raise PawError("not a PawSnap den (run 'paw init' first)")
+        raise PawError("!no-den")
 
     @classmethod
     def init(cls, target: Path) -> "Repo":
@@ -96,11 +113,10 @@ class Repo:
         root.mkdir(parents=True, exist_ok=True)
         repo = cls(root)
         if (repo.den / "den.json").exists():
-            raise PawError(f"already a PawSnap den: {root}")
+            raise PawError("!exists")
         for sub in ("branches", "snapshots", "blobs"):
             (repo.den / sub).mkdir(parents=True, exist_ok=True)
-        write_json(repo.den / "den.json",
-                   {"format": FORMAT, "tool": "pawsnap", "created": now_iso()})
+        write_json(repo.den / "den.json", {"f": FORMAT})
         (repo.den / "HEAD").write_text(DEFAULT_BRANCH + "\n", encoding="utf-8")
         (repo.den / "branches" / DEFAULT_BRANCH).write_text("", encoding="utf-8")
         write_json(repo.den / "basket.json", {})
@@ -120,7 +136,7 @@ class Repo:
     def branch_tip(self, branch: str) -> str | None:
         p = self.den / "branches" / branch
         if not p.exists():
-            raise PawError(f"no such branch: {branch}")
+            raise PawError(f"!no-branch:{branch}")
         tip = p.read_text(encoding="utf-8").strip()
         return tip or None
 
@@ -136,10 +152,10 @@ class Repo:
         matches = [p.stem for p in (self.den / "snapshots").glob("*.json")
                    if p.stem.startswith(snapshot_id)]
         if not matches:
-            raise PawError(f"no such snapshot: {snapshot_id}")
+            raise PawError(f"!no-snap:{snapshot_id}")
         if len(matches) > 1:
-            raise PawError(f"ambiguous snapshot prefix: {snapshot_id}")
-        return read_json(self.den / "snapshots" / f"{matches[0]}.json", {})
+            raise PawError(f"!ambig:{snapshot_id}")
+        return expand(read_json(self.den / "snapshots" / f"{matches[0]}.json", {}), matches[0])
 
     def resolve(self, ref: str) -> str | None:
         """A ref is a branch name, HEAD, or a snapshot id/prefix."""
@@ -166,7 +182,7 @@ class Repo:
     def read_blob(self, h: str) -> bytes:
         p = self.den / "blobs" / h
         if not p.exists():
-            raise PawError(f"missing blob: {h}")
+            raise PawError(f"!no-blob:{h[:8]}")
         return p.read_bytes()
 
     # -- basket (staging area) -------------------------------------------
@@ -230,18 +246,18 @@ def op_add(repo: Repo, paths: list[str]) -> list[str]:
         try:
             rel = p.relative_to(repo.root).as_posix()
         except ValueError:
-            raise PawError(f"path is outside the den: {raw}")
+            raise PawError(f"!outside:{raw}")
         if p.is_dir():
             targets.extend(f for f in repo.worktree_files()
                            if f == rel or f.startswith(rel + "/"))
         elif p.is_file():
             if repo.is_ignored(rel, patterns):
-                raise PawError(f"ignored by .pawignore: {rel}")
+                raise PawError(f"!ignored:{rel}")
             targets.append(rel)
         elif rel in basket:
             targets.append(rel)  # staging a deletion
         else:
-            raise PawError(f"no such file: {raw}")
+            raise PawError(f"!no-file:{raw}")
     for rel in sorted(set(targets)):
         full = repo.root / rel
         if full.exists():
@@ -251,7 +267,7 @@ def op_add(repo: Repo, paths: list[str]) -> list[str]:
                 added.append(rel)
         elif rel in basket:
             del basket[rel]
-            added.append(rel + " (removed)")
+            added.append("-" + rel)
     repo.set_basket(basket)
     return added
 
@@ -276,21 +292,16 @@ def op_commit(repo: Repo, message: str, author: str) -> dict:
     basket = repo.basket()
     parent = repo.head_snapshot_id()
     if parent is not None and repo.manifest_of(parent) == basket:
-        raise PawError("nothing to commit, basket matches the last snapshot")
+        raise PawError("!same")
     if parent is None and not basket:
-        raise PawError("nothing to commit, basket is empty (run 'paw add' first)")
-    doc = {
-        "parents": [parent] if parent else [],
-        "branch": repo.current_branch(),
-        "message": message,
-        "author": author,
-        "time": now_iso(),
-        "files": basket,
-    }
-    doc["id"] = sha256_hex(canonical(doc))
-    write_json(repo.den / "snapshots" / f"{doc['id']}.json", doc)
-    repo.set_branch_tip(repo.current_branch(), doc["id"])
-    return doc
+        raise PawError("!empty")
+    doc = {"m": message, "a": author, "t": int(time.time()), "f": basket}
+    if parent: doc["p"] = [parent]
+    if repo.current_branch() != DEFAULT_BRANCH: doc["b"] = repo.current_branch()
+    sid = sha256_hex(canonical(doc))
+    write_json(repo.den / "snapshots" / f"{sid}.json", doc)
+    repo.set_branch_tip(repo.current_branch(), sid)
+    return expand(doc, sid)
 
 
 def history(repo: Repo, start: str | None) -> list[dict]:
@@ -320,7 +331,7 @@ def diff_manifests(repo: Repo, old: dict, new: dict,
             old_lines = old_bytes.decode().splitlines(keepends=True)
             new_lines = new_bytes.decode().splitlines(keepends=True)
         except UnicodeDecodeError:
-            chunks.append(f"binary file differs: {rel}\n")
+            chunks.append(f"!bin:{rel}\n")
             continue
         chunks.extend(difflib.unified_diff(
             old_lines, new_lines,
@@ -334,8 +345,7 @@ def op_checkout(repo: Repo, ref: str, force: bool = False) -> str:
     target = repo.manifest_of(target_id)
     st = status(repo)
     if not force and (st["staged"] or st["unstaged"]):
-        raise PawError("worktree is dirty, commit or use --force: "
-                       + ", ".join(st["staged"] + st["unstaged"]))
+        raise PawError("!dirty:" + ",".join(st["staged"] + st["unstaged"]))
     current_tracked = set(repo.basket()) | set(repo.manifest_of(repo.head_snapshot_id()))
     # remove tracked files that the target snapshot does not have
     for rel in sorted(current_tracked - set(target)):
@@ -349,8 +359,8 @@ def op_checkout(repo: Repo, ref: str, force: bool = False) -> str:
     repo.set_basket(dict(target))
     if is_branch:
         repo.set_head(ref)
-        return f"on branch {ref} at {(target_id or 'empty')[:12]}"
-    return f"detached at snapshot {(target_id or 'empty')[:12]} (HEAD still {repo.current_branch()})"
+        return f"@{ref}"
+    return f"@{(target_id or '0')[:8]}"
 
 
 def op_verify(repo: Repo) -> list[str]:
@@ -358,14 +368,14 @@ def op_verify(repo: Repo) -> list[str]:
     for snap_path in sorted((repo.den / "snapshots").glob("*.json")):
         snap = read_json(snap_path, {})
         body = {k: v for k, v in snap.items() if k != "id"}
-        if sha256_hex(canonical(body)) != snap.get("id"):
-            problems.append(f"snapshot id mismatch: {snap_path.name}")
-        for rel, h in snap.get("files", {}).items():
+        if sha256_hex(canonical(body)) != snap_path.stem:
+            problems.append(f"!snap:{snap_path.stem[:8]}")
+        for rel, h in snap.get("f", snap.get("files", {})).items():
             blob = repo.den / "blobs" / h
             if not blob.exists():
-                problems.append(f"missing blob {h[:12]} for {rel} in {snap['id'][:12]}")
+                problems.append(f"!no-blob:{h[:8]}:{rel}")
             elif sha256_hex(blob.read_bytes()) != h:
-                problems.append(f"corrupt blob {h[:12]} for {rel}")
+                problems.append(f"!blob:{h[:8]}:{rel}")
     return problems
 
 
@@ -377,112 +387,114 @@ def author_default() -> str:
     return os.environ.get("PAW_AUTHOR") or os.environ.get("USER") or "puppy"
 
 
+def op_push(repo: Repo, target: str) -> str:
+    """p <hub-url>/<den>: POST head snapshot+blobs, compact envelope."""
+    sid = repo.head_snapshot_id()
+    if not sid: raise PawError("!empty")
+    raw = read_json(repo.den / "snapshots" / f"{sid}.json", {})
+    raw.pop("id", None)
+    files = raw.get("f", raw.get("files", {}))
+    body = {"b": repo.current_branch(), "s": raw,
+            "bl": {h: base64.b64encode(repo.read_blob(h)).decode()
+                   for h in sorted(set(files.values()))}}
+    req = urllib.request.Request(
+        target.rstrip("/") + "/api/v1/dens/" + target.rstrip("/").rsplit("/",1)[-1] + "/snapshots"
+        if "/api/v1/" not in target else target,
+        data=canonical(body), headers={"Content-Type": "application/json",
+        **({"Authorization": "Bearer " + os.environ["PAW_TOKEN"]} if os.environ.get("PAW_TOKEN") else {})})
+    # target form is <hub-base>/<den>; rebuild cleanly:
+    base, den = target.rstrip("/").rsplit("/", 1)
+    req.full_url = f"{base}/api/v1/dens/{den}/snapshots"
+    try:
+        with urllib.request.urlopen(req) as r: r.read()
+    except Exception as e:
+        raise PawError(f"!push:{getattr(e,'code',e)}")
+    return sid[:8]
+
+
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="paw", description="PawSnap version control")
+    argv = list(sys.argv[1:] if argv is None else argv)
+    human = "-H" in argv; argv = [a for a in argv if a != "-H"]
+    if not argv or argv[0] in ("?", "-h", "--help"):
+        print(HELP if not human else
+              "paw i init | a add | s status | c commit <msg> | l log | d diff [-s] | "
+              "b branch | o checkout [-f] | w show | v verify | p push <hub>/<den>\n"
+              "out: .=none/clean +=added -=removed S/U/?=staged/unstaged/untracked "
+              "@ref ok !err; ids 8 chars; -H human, long names also work")
+        return 0
+    argv[0] = ALIAS.get(argv[0], argv[0])
+    parser = argparse.ArgumentParser(prog="paw", add_help=False)
     sub = parser.add_subparsers(dest="cmd", required=True)
-
-    p = sub.add_parser("init", help="create a new den")
-    p.add_argument("path", nargs="?", default=".")
-    p = sub.add_parser("add", help="stage files into the basket")
-    p.add_argument("paths", nargs="+")
-    p = sub.add_parser("status", help="show staged, unstaged and untracked files")
-    p = sub.add_parser("commit", help="take a snapshot of the basket")
-    p.add_argument("-m", "--message", required=True)
-    p.add_argument("--author", default=author_default())
-    p = sub.add_parser("log", help="show snapshot history")
-    p.add_argument("--oneline", action="store_true")
-    p.add_argument("ref", nargs="?", default="HEAD")
-    p = sub.add_parser("diff", help="diff worktree against HEAD, or two snapshots")
-    p.add_argument("--staged", action="store_true", help="basket against HEAD")
-    p.add_argument("refs", nargs="*")
-    p = sub.add_parser("branch", help="list branches or create one")
-    p.add_argument("name", nargs="?")
-    p = sub.add_parser("checkout", help="switch branch or restore a snapshot")
-    p.add_argument("ref")
-    p.add_argument("--force", action="store_true")
-    p = sub.add_parser("show", help="show one snapshot")
-    p.add_argument("ref", nargs="?", default="HEAD")
-    sub.add_parser("verify", help="check every snapshot and blob hash")
-
+    q = sub.add_parser("init"); q.add_argument("path", nargs="?", default=".")
+    q = sub.add_parser("add"); q.add_argument("paths", nargs="+")
+    sub.add_parser("status")
+    q = sub.add_parser("commit"); q.add_argument("-m", "--message")
+    q.add_argument("-a", "--author", default=author_default()); q.add_argument("msg", nargs="*")
+    q = sub.add_parser("log"); q.add_argument("--oneline", action="store_true"); q.add_argument("ref", nargs="?", default="HEAD")
+    q = sub.add_parser("diff"); q.add_argument("-s", "--staged", action="store_true"); q.add_argument("refs", nargs="*")
+    q = sub.add_parser("branch"); q.add_argument("name", nargs="?")
+    q = sub.add_parser("checkout"); q.add_argument("ref"); q.add_argument("-f", "--force", action="store_true")
+    q = sub.add_parser("show"); q.add_argument("ref", nargs="?", default="HEAD")
+    sub.add_parser("verify")
+    q = sub.add_parser("push"); q.add_argument("target")
     args = parser.parse_args(argv)
     try:
         if args.cmd == "init":
-            repo = Repo.init(Path(args.path))
-            print(f"initialized PawSnap den in {repo.root} (branch {DEFAULT_BRANCH})")
-            return 0
-
+            Repo.init(Path(args.path)); print(f"+{DEFAULT_BRANCH}"); return 0
         repo = Repo.find()
-
         if args.cmd == "add":
             added = op_add(repo, args.paths)
-            print("\n".join(f"staged {a}" for a in added) or "nothing new to stage")
+            print("\n".join(a if a.startswith("-") else "+" + a for a in added) or ".")
         elif args.cmd == "status":
             st = status(repo)
-            print(f"on branch {repo.current_branch()}")
-            for label in ("staged", "unstaged", "untracked"):
-                print(f"{label}:")
-                for rel in st[label]:
-                    print(f"  {rel}")
-                if not st[label]:
-                    print("  (none)")
+            lines = [f"S:{x}" for x in st["staged"]] + [f"U:{x}" for x in st["unstaged"]] + [f"?:{x}" for x in st["untracked"]]
+            print("\n".join(lines) or ".")
         elif args.cmd == "commit":
-            snap = op_commit(repo, args.message, args.author)
-            print(f"[{repo.current_branch()} {snap['id'][:12]}] {snap['message']}")
-            print(f"{len(snap['files'])} file(s) in snapshot")
+            msg = args.message or " ".join(args.msg)
+            if not msg: raise PawError("!no-msg")
+            print(op_commit(repo, msg, args.author)["id"][:8])
         elif args.cmd == "log":
             for snap in history(repo, repo.resolve(args.ref)):
-                if args.oneline:
-                    print(f"{snap['id'][:12]} {snap['message']}")
-                else:
-                    print(f"snapshot {snap['id']}")
-                    print(f"author   {snap['author']}")
-                    print(f"time     {snap['time']}")
-                    print(f"branch   {snap['branch']}")
-                    print(f"\n    {snap['message']}\n")
+                print(f"{snap['id'][:8]} {snap['message']}" if not human else
+                      f"{snap['id']} {snap['author']} {snap['time']} {snap['message']}")
         elif args.cmd == "diff":
             if len(args.refs) == 2:
                 a, b = (repo.manifest_of(repo.resolve(r)) for r in args.refs)
-                out = diff_manifests(repo, a, b, args.refs[0], args.refs[1])
+                out = diff_manifests(repo, a, b, "a", "b")
             elif len(args.refs) == 1:
-                a = repo.manifest_of(repo.resolve(args.refs[0]))
-                out = diff_manifests(repo, a, repo.worktree_manifest(),
-                                     args.refs[0], "worktree",
-                                     read_new=lambda rel: (repo.root / rel).read_bytes())
+                out = diff_manifests(repo, repo.manifest_of(repo.resolve(args.refs[0])),
+                    repo.worktree_manifest(), "a", "b",
+                    read_new=lambda rel: (repo.root / rel).read_bytes())
             elif args.staged:
-                out = diff_manifests(repo, repo.manifest_of(repo.head_snapshot_id()),
-                                     repo.basket(), "HEAD", "basket")
+                out = diff_manifests(repo, repo.manifest_of(repo.head_snapshot_id()), repo.basket(), "a", "b")
             else:
                 out = diff_manifests(repo, repo.manifest_of(repo.head_snapshot_id()),
-                                     repo.worktree_manifest(), "HEAD", "worktree",
-                                     read_new=lambda rel: (repo.root / rel).read_bytes())
-            sys.stdout.write(out or "no differences\n")
+                    repo.worktree_manifest(), "a", "b",
+                    read_new=lambda rel: (repo.root / rel).read_bytes())
+            sys.stdout.write(out or ".\n")
         elif args.cmd == "branch":
             if args.name:
-                if args.name in repo.branches():
-                    raise PawError(f"branch already exists: {args.name}")
+                if args.name in repo.branches(): raise PawError(f"!exists:{args.name}")
                 tip = repo.head_snapshot_id()
-                (repo.den / "branches" / args.name).write_text(
-                    (tip + "\n") if tip else "", encoding="utf-8")
-                print(f"created branch {args.name} at {(tip or 'empty')[:12]}")
+                (repo.den / "branches" / args.name).write_text((tip + "\n") if tip else "", encoding="utf-8")
+                print(f"+{args.name}")
             else:
                 for name in repo.branches():
-                    mark = "* " if name == repo.current_branch() else "  "
-                    tip = repo.branch_tip(name)
-                    print(f"{mark}{name} {(tip or 'empty')[:12]}")
+                    print(("*" if name == repo.current_branch() else " ") + name)
         elif args.cmd == "checkout":
             print(op_checkout(repo, args.ref, force=args.force))
         elif args.cmd == "show":
-            snap = repo.load_snapshot(repo.resolve(args.ref))
-            print(json.dumps(snap, indent=2, sort_keys=True))
+            sid = repo.resolve(args.ref)
+            if human: print(json.dumps(repo.load_snapshot(sid), sort_keys=True, separators=(",", ":")))
+            else: print((repo.den / "snapshots" / f"{sid}.json").read_text().strip())
         elif args.cmd == "verify":
             problems = op_verify(repo)
-            if problems:
-                print("\n".join(problems))
-                return 1
-            print("all snapshots and blobs verify clean")
+            print("\n".join(problems) if problems else "ok")
+            return 1 if problems else 0
+        elif args.cmd == "push":
+            print(op_push(repo, args.target))
     except PawError as exc:
-        print(f"paw: {exc}", file=sys.stderr)
-        return 1
+        print(str(exc), file=sys.stderr); return 1
     return 0
 
 
