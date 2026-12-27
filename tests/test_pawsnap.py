@@ -451,6 +451,37 @@ class PawSnapTest(unittest.TestCase):
         (self.root / ".pawsnap/snapshots" / "abc.json").unlink()
         self.assertEqual(pawsnap.op_verify(self.repo), [])
 
+    def test_den_marker_validated(self):
+        self.write("a.txt", "v1\n")
+        self.commit_all("v1")
+        marker = self.root / ".pawsnap/den.json"
+        raw = marker.read_text()
+        self.assertEqual(Repo.find(self.root).root, self.root.resolve())
+        # crafted / future-format / wrong-type markers refuse in find
+        # and report in verify, never verify clean
+        for bad in ('{"f":99}', '{"f":"2"}', '{"f":true}', '{"f":2,"o":42}',
+                    '[2]', '"den"', 'not json', '{}'):
+            marker.write_text(bad)
+            with self.assertRaises(PawError, msg=bad):
+                Repo.find(self.root)
+            self.assertTrue(pawsnap.op_verify(self.repo), bad)
+        # a directory or symlink squatting on the marker: no crash
+        marker.unlink(); marker.mkdir()
+        with self.assertRaises(PawError):
+            Repo.find(self.root)
+        self.assertIn("!den", pawsnap.op_verify(self.repo))
+        marker.rmdir(); marker.symlink_to(self.root / "a.txt")
+        with self.assertRaises(PawError):
+            Repo.find(self.root)
+        self.assertIn("!symlink:den.json", pawsnap.op_verify(self.repo))
+        marker.unlink()
+        # v1 long marker and hub owner marker still open and verify
+        for good in ('{"format":1,"owner":"","tool":"pawsnap"}',
+                     '{"f":2,"o":"cwel"}', raw):
+            marker.write_text(good)
+            self.assertEqual(Repo.find(self.root).root, self.root.resolve())
+            self.assertEqual(pawsnap.op_verify(self.repo), [])
+
     def test_cli_end_to_end(self):
         self.write("a.txt", "cli\n")
         self.assertEqual(pawsnap.main(["add", "."]), 0)

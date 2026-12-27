@@ -147,12 +147,33 @@ class Repo:
                 raise PawError(f"!symlink:{p.name}")
 
     # -- discovery ------------------------------------------------------
+    def check_den(self) -> None:
+        """den.json is the format marker: a crafted, future-format or
+        non-file marker must refuse, never verify clean or silently
+        fall through to an ancestor den and write to the wrong repo.
+        v2 is {"f":2} (hub adds "o":owner), v1 {"format":1,...}."""
+        p = self.den / "den.json"
+        if p.is_symlink():
+            raise PawError("!symlink:den.json")
+        if not p.is_file():
+            raise PawError("!den")
+        meta = read_json(p, None)
+        fmt = meta.get("f", meta.get("format")) if isinstance(meta, dict) else None
+        if not isinstance(meta, dict) or isinstance(fmt, bool) \
+                or fmt not in (1, 2) \
+                or not all(isinstance(meta.get(k, ""), str)
+                           for k in ("o", "owner")):
+            raise PawError("!den")
+
     @classmethod
     def find(cls, start: Path | None = None) -> "Repo":
         here = (start or Path.cwd()).resolve()
         for candidate in [here, *here.parents]:
-            if (candidate / DEN / "den.json").exists():
-                return cls(candidate)
+            if (candidate / DEN / "den.json").exists() \
+                    or (candidate / DEN / "den.json").is_symlink():
+                repo = cls(candidate)
+                repo.check_den()
+                return repo
         raise PawError("!no-den")
 
     @classmethod
@@ -529,6 +550,10 @@ def op_checkout(repo: Repo, ref: str, force: bool = False) -> str:
 
 def op_verify(repo: Repo) -> list[str]:
     problems = []
+    try:
+        repo.check_den()
+    except PawError as exc:
+        problems.append(str(exc))
     # HEAD, branches and basket are den state too: a crafted tip,
     # dangling parent or staged ghost blob must not verify clean
     try:
