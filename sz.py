@@ -14,8 +14,9 @@ T={"pawsnap":"PS","chmurołap":"PS","chmurolap":"PS","hub":"PH","szyfr":"SZ","ł
 "stary":"OL","tryb":"MD","silnik":"EN","snake":"S3","puppygirl":"PJ","bedwars":"BW",
 "skyblock":"SB","pawcraft":"PC","pawlang":"PL","pawnu":"PN","pawos":"PO","pawverse":"PV","shell":"SH",
 "aura":"AM","rhythm":"PR","templeos":"TO","bug":"BG","mobile":"MB","tokeny":"TK","token":"TK",
-"dm":"DM","twitter":"X","fedi":"FD","ui":"UI"}
-PH=[("twarde wyjątki","HX"),("twardy wyjątek","HX"),("bez blockera","-x"),("nie blocker","-x")]
+"dm":"DM","twitter":"X","fedi":"FD","ui":"UI",
+"kara-przedstawiania":"KP","kara-erotyki":"KE"}
+PH=[("kara przedstawiania( się)?","KP"),("kara erotyki","KE"),("twarde wyjątki","HX"),("twardy wyjątek","HX"),("bez blockera","-x"),("nie blocker","-x")]
 STOP=set(("się sie na w i do z po od dla przez przy już dalej tylko też oraz albo czy jak to ten ta jest są był ma mam masz głos głosuję glosuje głosowanie zdrajca który która ustawił logo bez melduje przyjęte stosuję").split())
 D={**W,**A,**T}
 R={}
@@ -26,7 +27,7 @@ TOP=set(T.values())
 def _arg(w):
  m=re.fullmatch(r"([A-Z#][A-Z0-9]?)=([\w.-]+(?:/\d+)?)",w)
  if m:return m.group(1) in TOP and not re.search(r"[a-ząćęłńóśźż]{3,}",m.group(2))
- return bool(re.fullmatch(r"https?://\S+|#\d+(-\d+)?|\d+(/\d+)?|[0-9a-f]{7,8}",w))
+ return bool(re.fullmatch(r"https?://\S+|#\d+(-\d+)?|\d+(/\d+)?|[0-9a-f]{7,8}|(?i:kp|ke)\d+",w))
 def _head(w):
  m=re.fullmatch(r"[cdpoj]?([!x?+\-~.>@U:])([A-Z][A-Z0-9]?|#G|DAO|VPS|x|@[cdpoj]|[cdpoj])?",w)
  if not m:return False

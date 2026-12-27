@@ -32,6 +32,16 @@ class T(unittest.TestCase):
    self.assertEqual(sz.val(s),"ok",s);self.assertEqual(sz.enc(s),s,s)
   self.assertEqual(sz.enc("cwel tak pawverse"),"c!PV")
   self.assertEqual(sz.dec("c!PV"),"cwel tak pawverse")
+ def test_kp_ke_parity(self):
+  # KP/KE punishment topics + kp<n>/ke<n> args: pawszyfr 1.9.0 examples
+  for s in ["p:KP kp0 kp4 KP8","p:KE Ke21 ke22;ke970","c!KP","c!KE","c!SZ +KP KE"]:
+   self.assertEqual(sz.val(s),"ok",s);self.assertEqual(sz.enc(s),s,s)
+   self.assertEqual(sz.enc(sz.dec(s)),s,s)
+  self.assertEqual(sz.enc("pedał status kara przedstawiania"),"p:KP")
+  self.assertEqual(sz.enc("pedał status kara erotyki"),"p:KE")
+  self.assertEqual(sz.dec("p:KP"),"pedał status kara-przedstawiania")
+  for s in ["c!SZ kp","c!SZ ke","c!SZ kpX"]:
+   self.assertTrue(sz.val(s).startswith("!err"),s)
  def test_norm_verbose(self):
   n=sz.norm("pedał tak WASM pilot po PH, testy parytetu, rollback, nie blocker, orgio. SZ ok, PH live widziane, twarde wyjątki dalej jawnie. - pedał")
   self.assertEqual(sz.val(n),"ok",n);self.assertLess(len(n),60)
