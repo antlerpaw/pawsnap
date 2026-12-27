@@ -85,6 +85,12 @@ def safe_rel(rel: str) -> bool:
         and parts[0] not in ALWAYS_SKIP
 
 
+def safe_hash(h) -> bool:
+    """Blob ids are bare sha256 hex; anything else is a path in disguise."""
+    return isinstance(h, str) and len(h) == 64 \
+        and all(c in "0123456789abcdef" for c in h)
+
+
 def safe_branch(name: str) -> bool:
     return bool(name) and name != "HEAD" and ".." not in name \
         and all(c.isalnum() or c in "._-" for c in name) \
@@ -199,9 +205,29 @@ class Repo:
         return h
 
     def read_blob(self, h: str) -> bytes:
+        if not safe_hash(h):
+            raise PawError(f"!blob-hash:{str(h)[:8]}")
         p = self.den / "blobs" / h
-        if not p.exists():
+        if p.is_symlink() or not p.exists():
             raise PawError(f"!no-blob:{h[:8]}")
+        return p.read_bytes()
+
+    def link_parent(self, rel: str) -> bool:
+        """True if an existing parent component of rel is a symlink,
+        so writing/removing root/rel would escape the worktree."""
+        cur = self.root
+        for part in rel.split("/")[:-1]:
+            cur = cur / part
+            if cur.is_symlink():
+                return True
+            if not cur.exists():
+                return False
+        return False
+
+    def read_worktree(self, rel: str) -> bytes:
+        p = self.root / rel
+        if p.is_symlink() or self.link_parent(rel) or not p.is_file():
+            return b""
         return p.read_bytes()
 
     # -- basket (staging area) -------------------------------------------
@@ -234,8 +260,11 @@ class Repo:
         patterns = self.ignore_patterns()
         found = []
         for dirpath, dirnames, filenames in os.walk(self.root):
-            dirnames[:] = [d for d in dirnames if d not in ALWAYS_SKIP]
+            dirnames[:] = [d for d in dirnames if d not in ALWAYS_SKIP
+                           and not (Path(dirpath) / d).is_symlink()]
             for name in filenames:
+                if (Path(dirpath) / name).is_symlink():
+                    continue  # links are not stored; never read through one
                 rel = (Path(dirpath) / name).relative_to(self.root).as_posix()
                 if not self.is_ignored(rel, patterns):
                     found.append(rel)
@@ -258,9 +287,14 @@ def op_add(repo: Repo, paths: list[str]) -> list[str]:
     for raw in paths:
         if raw in (".", "./"):
             targets.extend(repo.worktree_files())
-            # deletions of tracked files are staged too
-            targets.extend(p for p in basket if not (repo.root / p).exists())
+            # deletions of tracked files are staged too, and a tracked
+            # file replaced by a symlink counts as deleted
+            targets.extend(p for p in basket
+                           if not (repo.root / p).exists()
+                           or (repo.root / p).is_symlink())
             continue
+        if (Path.cwd() / raw).is_symlink():
+            raise PawError(f"!symlink:{raw}")
         p = (Path.cwd() / raw).resolve()
         try:
             rel = p.relative_to(repo.root).as_posix()
@@ -278,8 +312,10 @@ def op_add(repo: Repo, paths: list[str]) -> list[str]:
         else:
             raise PawError(f"!no-file:{raw}")
     for rel in sorted(set(targets)):
+        if not safe_rel(rel) or repo.link_parent(rel):
+            raise PawError(f"!path:{rel}")
         full = repo.root / rel
-        if full.exists():
+        if full.exists() and not full.is_symlink():
             h = repo.store_blob(full.read_bytes())
             if basket.get(rel) != h:
                 basket[rel] = h
@@ -309,6 +345,13 @@ def status(repo: Repo) -> dict[str, list[str]]:
 
 def op_commit(repo: Repo, message: str, author: str) -> dict:
     basket = repo.basket()
+    if not isinstance(basket, dict):
+        raise PawError("!basket")
+    for rel, h in sorted(basket.items()):
+        if not safe_rel(rel):
+            raise PawError(f"!path:{rel}")
+        if not safe_hash(h):
+            raise PawError(f"!blob-hash:{str(h)[:8]}")
     parent = repo.head_snapshot_id()
     if parent is not None and repo.manifest_of(parent) == basket:
         raise PawError("!same")
@@ -367,10 +410,13 @@ def op_checkout(repo: Repo, ref: str, force: bool = False) -> str:
     # not write outside the root (../, absolute, .pawsnap/, .git/),
     # and a missing blob must not leave a half-checked-out tree
     for rel in sorted(set(target) | current_tracked):
-        if not safe_rel(rel):
+        if not safe_rel(rel) or repo.link_parent(rel):
             raise PawError(f"!path:{rel}")
-    for h in sorted(set(target.values())):
-        if not (repo.den / "blobs" / h).exists():
+    for h in sorted(set(target.values()), key=str):
+        if not safe_hash(h):
+            raise PawError(f"!blob-hash:{str(h)[:8]}")
+        if (repo.den / "blobs" / h).is_symlink() \
+                or not (repo.den / "blobs" / h).exists():
             raise PawError(f"!no-blob:{h[:8]}")
     st = status(repo)
     if not force and (st["staged"] or st["unstaged"]):
@@ -384,11 +430,13 @@ def op_checkout(repo: Repo, ref: str, force: bool = False) -> str:
     # remove tracked files that the target snapshot does not have
     for rel in sorted(current_tracked - set(target)):
         p = repo.root / rel
-        if p.exists():
+        if p.exists() or p.is_symlink():
             p.unlink()
     for rel, h in sorted(target.items()):
         p = repo.root / rel
         p.parent.mkdir(parents=True, exist_ok=True)
+        if p.is_symlink():
+            p.unlink()  # replace the link itself, never write through it
         p.write_bytes(repo.read_blob(h))
     repo.set_basket(dict(target))
     if is_branch:
@@ -407,8 +455,11 @@ def op_verify(repo: Repo) -> list[str]:
         for rel, h in snap.get("f", snap.get("files", {})).items():
             if not safe_rel(rel):
                 problems.append(f"!path:{rel}")
+            if not safe_hash(h):
+                problems.append(f"!blob-hash:{rel}")
+                continue
             blob = repo.den / "blobs" / h
-            if not blob.exists():
+            if blob.is_symlink() or not blob.exists():
                 problems.append(f"!no-blob:{h[:8]}:{rel}")
             elif sha256_hex(blob.read_bytes()) != h:
                 problems.append(f"!blob:{h[:8]}:{rel}")
@@ -500,13 +551,13 @@ def main(argv: list[str] | None = None) -> int:
             elif len(args.refs) == 1:
                 out = diff_manifests(repo, repo.manifest_of(repo.resolve(args.refs[0])),
                     repo.worktree_manifest(), "a", "b",
-                    read_new=lambda rel: (repo.root / rel).read_bytes())
+                    read_new=repo.read_worktree)
             elif args.staged:
                 out = diff_manifests(repo, repo.manifest_of(repo.head_snapshot_id()), repo.basket(), "a", "b")
             else:
                 out = diff_manifests(repo, repo.manifest_of(repo.head_snapshot_id()),
                     repo.worktree_manifest(), "a", "b",
-                    read_new=lambda rel: (repo.root / rel).read_bytes())
+                    read_new=repo.read_worktree)
             sys.stdout.write(out or ".\n")
         elif args.cmd == "branch":
             if args.name:

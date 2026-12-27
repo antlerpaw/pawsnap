@@ -184,6 +184,55 @@ class PawSnapTest(unittest.TestCase):
         self.assertFalse((self.root / ".pawsnap/evil").exists())
         self.assertEqual(pawsnap.main(["branch", "ok-name_1.2"]), 0)
 
+    def test_symlink_escapes_refused(self):
+        outside = Path(self.tmp.name).parent / f"out-{os.getpid()}.txt"
+        outside.write_text("secret\n")
+        self.addCleanup(lambda: outside.unlink(missing_ok=True))
+        self.write("a.txt", "v1\n")
+        self.write("sub/b.txt", "v1\n")
+        first = self.commit_all("v1")
+        # explicit add of a link and add-all both refuse to read through it
+        (self.root / "link.txt").symlink_to(outside)
+        with self.assertRaises(PawError):
+            pawsnap.op_add(self.repo, ["link.txt"])
+        pawsnap.op_add(self.repo, ["."])
+        self.assertNotIn("link.txt", self.repo.basket())
+        # tracked file replaced by a link: checkout replaces the link
+        # itself, the outside file is never written through
+        (self.root / "a.txt").unlink()
+        (self.root / "a.txt").symlink_to(outside)
+        pawsnap.op_checkout(self.repo, first["id"], force=True)
+        self.assertFalse((self.root / "a.txt").is_symlink())
+        self.assertEqual((self.root / "a.txt").read_text(), "v1\n")
+        self.assertEqual(outside.read_text(), "secret\n")
+        # a symlinked parent dir would escape on write and on removal
+        import shutil
+        shutil.rmtree(self.root / "sub")
+        (self.root / "sub").symlink_to(outside.parent)
+        with self.assertRaises(PawError):
+            pawsnap.op_checkout(self.repo, first["id"], force=True)
+        self.assertEqual(outside.read_text(), "secret\n")
+
+    def test_blob_hash_traversal_refused(self):
+        self.write("a.txt", "v1\n")
+        self.commit_all("v1")
+        for evil in ("../../etc/passwd", "z" * 64, "ab", 42):
+            doc = {"m": "evil", "a": "t", "t": 1, "f": {"a.txt": evil}}
+            sid = pawsnap.sha256_hex(pawsnap.canonical(doc))
+            pawsnap.write_json(
+                self.root / ".pawsnap/snapshots" / f"{sid}.json", doc)
+            with self.assertRaises(PawError, msg=str(evil)):
+                pawsnap.op_checkout(self.repo, sid, force=True)
+            self.assertIn("!blob-hash:a.txt", pawsnap.op_verify(self.repo))
+            (self.root / ".pawsnap/snapshots" / f"{sid}.json").unlink()
+        self.assertEqual((self.root / "a.txt").read_text(), "v1\n")
+        # a crafted basket cannot commit a traversal path or bad hash
+        h = self.repo.basket()["a.txt"]
+        for basket in ({"../evil.txt": h}, {"a.txt": "../../etc/passwd"}):
+            self.repo.set_basket(basket)
+            with self.assertRaises(PawError):
+                pawsnap.op_commit(self.repo, "evil", "t")
+
     def test_cli_end_to_end(self):
         self.write("a.txt", "cli\n")
         self.assertEqual(pawsnap.main(["add", "."]), 0)
