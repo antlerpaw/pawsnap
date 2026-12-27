@@ -297,6 +297,39 @@ class PawSnapTest(unittest.TestCase):
         self.assertIn(f"!symlink:{snap['id'][:8]}",
                       pawsnap.op_verify(self.repo))
 
+    def test_crafted_den_content_refused(self):
+        self.write("a.txt", "v1\n")
+        snap = self.commit_all("v1")
+        # branch tip is a path in disguise: push would read outside den
+        branch = self.root / ".pawsnap/branches/main"
+        branch.write_text("../../etc/passwd\n")
+        with self.assertRaises(PawError):
+            self.repo.head_snapshot_id()
+        with self.assertRaises(PawError):
+            pawsnap.op_push(self.repo, "https://hub.example/pawsnap")
+        branch.write_text(snap["id"] + "\n")
+        # snapshot prefix must be bare hex, empty matches nothing
+        for bad in ("", "../", "zz", snap["id"] + "0"):
+            with self.assertRaises(PawError, msg=bad):
+                self.repo.load_snapshot(bad)
+        # malformed basket: clean error, not a crash in status/commit
+        basket = self.root / ".pawsnap/basket.json"
+        for raw in ("{nope", "[1,2]", '"str"'):
+            basket.write_text(raw)
+            with self.assertRaises(PawError, msg=raw):
+                pawsnap.status(self.repo)
+        basket.write_text(pawsnap.canonical(snap["files"]).decode())
+        # malformed snapshot docs: load refuses, verify reports
+        bad_path = self.root / ".pawsnap/snapshots" / ("a" * 64 + ".json")
+        for raw in ("{nope", "[1,2]", '{"f":[1]}', '{"p":"x","f":{}}'):
+            bad_path.write_text(raw)
+            with self.assertRaises(PawError, msg=raw):
+                self.repo.load_snapshot("a" * 64)
+            self.assertTrue(any(p.endswith("aaaaaaaa")
+                                for p in pawsnap.op_verify(self.repo)), raw)
+        bad_path.unlink()
+        self.assertEqual(pawsnap.op_verify(self.repo), [])
+
     def test_cli_end_to_end(self):
         self.write("a.txt", "cli\n")
         self.assertEqual(pawsnap.main(["add", "."]), 0)

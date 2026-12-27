@@ -102,7 +102,10 @@ def read_json(path: Path, default):
         raise PawError(f"!symlink:{path.name}")
     if not path.exists():
         return default
-    return json.loads(path.read_text(encoding="utf-8"))
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (ValueError, UnicodeDecodeError):
+        raise PawError(f"!json:{path.name}")
 
 
 def write_text(path: Path, text: str) -> None:
@@ -200,6 +203,9 @@ class Repo:
         if not p.exists():
             raise PawError(f"!no-branch:{branch}")
         tip = read_text(p).strip()
+        # a crafted tip is a path in disguise (push reads snapshots/<tip>.json)
+        if tip and not safe_hash(tip):
+            raise PawError(f"!snap:{branch}")
         return tip or None
 
     def set_branch_tip(self, branch: str, snapshot_id: str) -> None:
@@ -212,14 +218,22 @@ class Repo:
 
     # -- snapshots and blobs ---------------------------------------------
     def load_snapshot(self, snapshot_id: str) -> dict:
-        # allow unambiguous prefixes, like a short pawprint
+        # allow unambiguous prefixes, like a short pawprint; ids are hex
+        if not snapshot_id or len(snapshot_id) > 64 \
+                or any(c not in "0123456789abcdef" for c in snapshot_id):
+            raise PawError(f"!no-snap:{snapshot_id}")
         matches = [p.stem for p in (self.den / "snapshots").glob("*.json")
                    if p.stem.startswith(snapshot_id)]
         if not matches:
             raise PawError(f"!no-snap:{snapshot_id}")
         if len(matches) > 1:
             raise PawError(f"!ambig:{snapshot_id}")
-        return expand(read_json(self.den / "snapshots" / f"{matches[0]}.json", {}), matches[0])
+        doc = read_json(self.den / "snapshots" / f"{matches[0]}.json", {})
+        if not isinstance(doc, dict) \
+                or not isinstance(doc.get("f", doc.get("files", {})), dict) \
+                or not isinstance(doc.get("p", doc.get("parents", [])), list):
+            raise PawError(f"!snap:{matches[0][:8]}")
+        return expand(doc, matches[0])
 
     def resolve(self, ref: str) -> str | None:
         """A ref is a branch name, HEAD, or a snapshot id/prefix."""
@@ -277,7 +291,10 @@ class Repo:
 
     # -- basket (staging area) -------------------------------------------
     def basket(self) -> dict[str, str]:
-        return read_json(self.den / "basket.json", {})
+        basket = read_json(self.den / "basket.json", {})
+        if not isinstance(basket, dict):
+            raise PawError("!basket")
+        return basket
 
     def set_basket(self, manifest: dict[str, str]) -> None:
         write_json(self.den / "basket.json", manifest)
@@ -496,7 +513,15 @@ def op_verify(repo: Repo) -> list[str]:
         if snap_path.is_symlink():
             problems.append(f"!symlink:{snap_path.stem[:8]}")
             continue
-        snap = read_json(snap_path, {})
+        try:
+            snap = read_json(snap_path, {})
+        except PawError:
+            problems.append(f"!json:{snap_path.stem[:8]}")
+            continue
+        if not isinstance(snap, dict) \
+                or not isinstance(snap.get("f", snap.get("files", {})), dict):
+            problems.append(f"!snap:{snap_path.stem[:8]}")
+            continue
         body = {k: v for k, v in snap.items() if k != "id"}
         if sha256_hex(canonical(body)) != snap_path.stem:
             problems.append(f"!snap:{snap_path.stem[:8]}")
