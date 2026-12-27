@@ -20,12 +20,18 @@ class T(unittest.TestCase):
    self.assertTrue(sz.val(s).startswith("!err"),s)
  def test_unknown_never_leaks(self):self.assertTrue(sz.enc("cwel tak nieznane").startswith("!err"))
  def test_unknown_topic_rejected(self):
-  for s in ["c!PV","c!SZ PV","c!SZ ZZ QQ","c!SZ +PV","c!SZ ZZ=1","c!SZ >ZZ"]:
+  for s in ["c!ZZ","c!SZ ZZ","c!SZ ZZ QQ","c!SZ +ZZ","c!SZ ZZ=1","c!SZ >ZZ"]:
    self.assertTrue(sz.val(s).startswith("!err"),s)
    self.assertTrue(sz.enc(s).startswith("!err"),s)
   self.assertTrue(sz.val("c@DM p").startswith("!err"))
   for s in ["c!PC PL PR","c:SZ NW SN LV UI MD ER","c.SZ 094f691","c!SZ K=2 #1035"]:
    self.assertEqual(sz.val(s),"ok",s)
+ def test_pv_topic_parity(self):
+  # PV=pawverse: pawszyfr 1.9.0 topic + #gadka PV 4/4; was !err here
+  for s in ["c!PV","c!PV 4/4","c!SZ PV","c!SZ +PV"]:
+   self.assertEqual(sz.val(s),"ok",s);self.assertEqual(sz.enc(s),s,s)
+  self.assertEqual(sz.enc("cwel tak pawverse"),"c!PV")
+  self.assertEqual(sz.dec("c!PV"),"cwel tak pawverse")
  def test_norm_verbose(self):
   n=sz.norm("pedał tak WASM pilot po PH, testy parytetu, rollback, nie blocker, orgio. SZ ok, PH live widziane, twarde wyjątki dalej jawnie. - pedał")
   self.assertEqual(sz.val(n),"ok",n);self.assertLess(len(n),60)

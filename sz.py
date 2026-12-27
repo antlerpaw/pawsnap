@@ -12,7 +12,7 @@ T={"pawsnap":"PS","chmurołap":"PS","chmurolap":"PS","hub":"PH","szyfr":"SZ","ł
 "rollback":"RB","live":"LV","widziane":"SN","widziany":"SN","jawnie":"HX","orgia":"OR",
 "orgio":"OR","popraw":"FX","poprawka":"FX","błąd":"ER","blad":"ER","link":"LK","nowy":"NW",
 "stary":"OL","tryb":"MD","silnik":"EN","snake":"S3","puppygirl":"PJ","bedwars":"BW",
-"skyblock":"SB","pawcraft":"PC","pawlang":"PL","pawnu":"PN","pawos":"PO","shell":"SH",
+"skyblock":"SB","pawcraft":"PC","pawlang":"PL","pawnu":"PN","pawos":"PO","pawverse":"PV","shell":"SH",
 "aura":"AM","rhythm":"PR","templeos":"TO","bug":"BG","mobile":"MB","tokeny":"TK","token":"TK",
 "dm":"DM","twitter":"X","fedi":"FD","ui":"UI"}
 PH=[("twarde wyjątki","HX"),("twardy wyjątek","HX"),("bez blockera","-x"),("nie blocker","-x")]
