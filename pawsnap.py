@@ -76,6 +76,21 @@ def expand(doc: dict, sid: str) -> dict:
     return {**doc,"id":sid}
 
 
+def safe_rel(rel: str) -> bool:
+    """Manifest path must stay inside the worktree, out of den/.git."""
+    if not rel or "\\" in rel or rel.startswith("/"):
+        return False
+    parts = rel.split("/")
+    return all(p not in ("", ".", "..") for p in parts) \
+        and parts[0] not in ALWAYS_SKIP
+
+
+def safe_branch(name: str) -> bool:
+    return bool(name) and name != "HEAD" and ".." not in name \
+        and all(c.isalnum() or c in "._-" for c in name) \
+        and name[0].isalnum()
+
+
 def read_json(path: Path, default):
     if not path.exists():
         return default
@@ -134,6 +149,8 @@ class Repo:
         return sorted(p.name for p in d.iterdir() if p.is_file()) if d.exists() else []
 
     def branch_tip(self, branch: str) -> str | None:
+        if not safe_branch(branch):
+            raise PawError(f"!branch:{branch}")
         p = self.den / "branches" / branch
         if not p.exists():
             raise PawError(f"!no-branch:{branch}")
@@ -141,6 +158,8 @@ class Repo:
         return tip or None
 
     def set_branch_tip(self, branch: str, snapshot_id: str) -> None:
+        if not safe_branch(branch):
+            raise PawError(f"!branch:{branch}")
         (self.den / "branches" / branch).write_text(snapshot_id + "\n", encoding="utf-8")
 
     def head_snapshot_id(self) -> str | None:
@@ -343,10 +362,25 @@ def op_checkout(repo: Repo, ref: str, force: bool = False) -> str:
     is_branch = ref in repo.branches()
     target_id = repo.resolve(ref)
     target = repo.manifest_of(target_id)
+    current_tracked = set(repo.basket()) | set(repo.manifest_of(repo.head_snapshot_id()))
+    # preflight before touching the worktree: a crafted snapshot must
+    # not write outside the root (../, absolute, .pawsnap/, .git/),
+    # and a missing blob must not leave a half-checked-out tree
+    for rel in sorted(set(target) | current_tracked):
+        if not safe_rel(rel):
+            raise PawError(f"!path:{rel}")
+    for h in sorted(set(target.values())):
+        if not (repo.den / "blobs" / h).exists():
+            raise PawError(f"!no-blob:{h[:8]}")
     st = status(repo)
     if not force and (st["staged"] or st["unstaged"]):
         raise PawError("!dirty:" + ",".join(st["staged"] + st["unstaged"]))
-    current_tracked = set(repo.basket()) | set(repo.manifest_of(repo.head_snapshot_id()))
+    if not force:
+        work = repo.worktree_manifest()
+        clash = [rel for rel in st["untracked"]
+                 if rel in target and work.get(rel) != target[rel]]
+        if clash:
+            raise PawError("!dirty:" + ",".join(clash))
     # remove tracked files that the target snapshot does not have
     for rel in sorted(current_tracked - set(target)):
         p = repo.root / rel
@@ -371,6 +405,8 @@ def op_verify(repo: Repo) -> list[str]:
         if sha256_hex(canonical(body)) != snap_path.stem:
             problems.append(f"!snap:{snap_path.stem[:8]}")
         for rel, h in snap.get("f", snap.get("files", {})).items():
+            if not safe_rel(rel):
+                problems.append(f"!path:{rel}")
             blob = repo.den / "blobs" / h
             if not blob.exists():
                 problems.append(f"!no-blob:{h[:8]}:{rel}")
@@ -474,6 +510,7 @@ def main(argv: list[str] | None = None) -> int:
             sys.stdout.write(out or ".\n")
         elif args.cmd == "branch":
             if args.name:
+                if not safe_branch(args.name): raise PawError(f"!branch:{args.name}")
                 if args.name in repo.branches(): raise PawError(f"!exists:{args.name}")
                 tip = repo.head_snapshot_id()
                 (repo.den / "branches" / args.name).write_text((tip + "\n") if tip else "", encoding="utf-8")

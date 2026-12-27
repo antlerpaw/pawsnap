@@ -144,6 +144,46 @@ class PawSnapTest(unittest.TestCase):
         problems = pawsnap.op_verify(self.repo)
         self.assertTrue(any(p.startswith("!blob:") for p in problems))
 
+    def test_checkout_path_traversal_refused(self):
+        self.write("a.txt", "v1\n")
+        snap = self.commit_all("v1")
+        h = snap["files"]["a.txt"]
+        for evil in ("../evil.txt", "/tmp/evil.txt", ".pawsnap/HEAD",
+                     ".git/hooks/x", "sub/../../evil.txt"):
+            doc = {"m": "evil", "a": "t", "t": 1, "f": {evil: h}}
+            sid = pawsnap.sha256_hex(pawsnap.canonical(doc))
+            pawsnap.write_json(
+                self.root / ".pawsnap/snapshots" / f"{sid}.json", doc)
+            with self.assertRaises(PawError, msg=evil):
+                pawsnap.op_checkout(self.repo, sid, force=True)
+            self.assertIn(f"!path:{evil}", pawsnap.op_verify(self.repo))
+            (self.root / ".pawsnap/snapshots" / f"{sid}.json").unlink()
+        self.assertFalse((self.root.parent / "evil.txt").exists())
+        self.assertEqual((self.root / "a.txt").read_text(), "v1\n")
+        self.assertEqual(self.repo.current_branch(), "main")
+
+    def test_checkout_untracked_clash_refused(self):
+        self.write("a.txt", "v1\n")
+        first = self.commit_all("v1")
+        self.write("b.txt", "tracked\n")
+        self.commit_all("v2")
+        pawsnap.op_checkout(self.repo, first["id"])
+        self.write("b.txt", "mine, untracked\n")
+        with self.assertRaises(PawError):
+            pawsnap.op_checkout(self.repo, "main")
+        self.assertEqual((self.root / "b.txt").read_text(),
+                         "mine, untracked\n")
+        pawsnap.op_checkout(self.repo, "main", force=True)
+        self.assertEqual((self.root / "b.txt").read_text(), "tracked\n")
+
+    def test_branch_name_traversal_refused(self):
+        self.write("a.txt", "v1\n")
+        self.commit_all("v1")
+        for evil in ("../evil", "a/b", "HEAD", ".."):
+            self.assertEqual(pawsnap.main(["branch", evil]), 1, evil)
+        self.assertFalse((self.root / ".pawsnap/evil").exists())
+        self.assertEqual(pawsnap.main(["branch", "ok-name_1.2"]), 0)
+
     def test_cli_end_to_end(self):
         self.write("a.txt", "cli\n")
         self.assertEqual(pawsnap.main(["add", "."]), 0)
