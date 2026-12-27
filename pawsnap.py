@@ -509,6 +509,43 @@ def op_checkout(repo: Repo, ref: str, force: bool = False) -> str:
 
 def op_verify(repo: Repo) -> list[str]:
     problems = []
+    # HEAD, branches and basket are den state too: a crafted tip,
+    # dangling parent or staged ghost blob must not verify clean
+    try:
+        head = repo.current_branch()
+        if head not in repo.branches():
+            problems.append(f"!no-branch:{head}")
+    except PawError as exc:
+        problems.append(str(exc))
+    branches_dir = repo.den / "branches"
+    if branches_dir.exists():
+        for bp in sorted(branches_dir.iterdir()):
+            if bp.is_symlink():
+                problems.append(f"!symlink:{bp.name}")
+                continue
+            if not bp.is_file() or not safe_branch(bp.name):
+                problems.append(f"!branch:{bp.name}")
+                continue
+            tip = bp.read_text(encoding="utf-8", errors="replace").strip()
+            if tip and not safe_hash(tip):
+                problems.append(f"!snap:{bp.name}")
+            elif tip and not (repo.den / "snapshots" / f"{tip}.json").is_file():
+                problems.append(f"!no-snap:{bp.name}:{tip[:8]}")
+    try:
+        basket = repo.basket()
+    except PawError:
+        problems.append("!basket")
+        basket = {}
+    for rel, h in sorted(basket.items()):
+        if not safe_rel(rel):
+            problems.append(f"!basket-path:{rel}")
+        if not safe_hash(h):
+            problems.append(f"!basket-hash:{rel}")
+            continue
+        blob = repo.den / "blobs" / h
+        if blob.is_symlink() or not blob.exists() \
+                or sha256_hex(blob.read_bytes()) != h:
+            problems.append(f"!basket-blob:{rel}")
     for snap_path in sorted((repo.den / "snapshots").glob("*.json")):
         if snap_path.is_symlink():
             problems.append(f"!symlink:{snap_path.stem[:8]}")
@@ -523,8 +560,17 @@ def op_verify(repo: Repo) -> list[str]:
             problems.append(f"!snap:{snap_path.stem[:8]}")
             continue
         body = {k: v for k, v in snap.items() if k != "id"}
-        if sha256_hex(canonical(body)) != snap_path.stem:
+        if not safe_hash(snap_path.stem) \
+                or sha256_hex(canonical(body)) != snap_path.stem:
             problems.append(f"!snap:{snap_path.stem[:8]}")
+        parents = snap.get("p", snap.get("parents", []))
+        if isinstance(parents, list):
+            for parent in parents:
+                if not safe_hash(parent):
+                    problems.append(f"!parent:{snap_path.stem[:8]}")
+                elif not (repo.den / "snapshots" / f"{parent}.json").is_file():
+                    problems.append(
+                        f"!no-parent:{snap_path.stem[:8]}:{parent[:8]}")
         for rel, h in snap.get("f", snap.get("files", {})).items():
             if not safe_rel(rel):
                 problems.append(f"!path:{rel}")

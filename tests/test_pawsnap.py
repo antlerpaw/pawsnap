@@ -330,6 +330,43 @@ class PawSnapTest(unittest.TestCase):
         bad_path.unlink()
         self.assertEqual(pawsnap.op_verify(self.repo), [])
 
+
+    def test_verify_covers_head_branches_basket_parents(self):
+        self.write("a.txt", "v1\n")
+        snap = self.commit_all("v1")
+        self.assertEqual(pawsnap.op_verify(self.repo), [])
+        branch = self.root / ".pawsnap/branches/main"
+        # dangling branch tip and crafted tip both reported, not clean
+        branch.write_text("0" * 64 + "\n")
+        self.assertIn("!no-snap:main:00000000", pawsnap.op_verify(self.repo))
+        branch.write_text("../../etc/passwd\n")
+        self.assertIn("!snap:main", pawsnap.op_verify(self.repo))
+        branch.write_text(snap["id"] + "\n")
+        # HEAD naming a missing branch
+        head = self.root / ".pawsnap/HEAD"
+        head.write_text("ghost\n")
+        self.assertIn("!no-branch:ghost", pawsnap.op_verify(self.repo))
+        head.write_text("main\n")
+        # staged ghost blob, traversal path and bad hash in basket
+        self.repo.set_basket({"a.txt": "1" * 64})
+        self.assertIn("!basket-blob:a.txt", pawsnap.op_verify(self.repo))
+        self.repo.set_basket({"../evil.txt": "nope"})
+        probs = pawsnap.op_verify(self.repo)
+        self.assertIn("!basket-path:../evil.txt", probs)
+        self.assertIn("!basket-hash:../evil.txt", probs)
+        self.repo.set_basket(dict(snap["files"]))
+        # snapshot with a dangling / crafted parent (hash-correct doc)
+        for parents, code in ((["2" * 64], "!no-parent:"), (["../x"], "!parent:")):
+            doc = {"m": "orphan", "a": "t", "t": 1, "f": snap["files"],
+                   "p": parents}
+            sid = pawsnap.sha256_hex(pawsnap.canonical(doc))
+            pawsnap.write_json(
+                self.root / ".pawsnap/snapshots" / f"{sid}.json", doc)
+            self.assertTrue(any(x.startswith(code)
+                                for x in pawsnap.op_verify(self.repo)), code)
+            (self.root / ".pawsnap/snapshots" / f"{sid}.json").unlink()
+        self.assertEqual(pawsnap.op_verify(self.repo), [])
+
     def test_cli_end_to_end(self):
         self.write("a.txt", "cli\n")
         self.assertEqual(pawsnap.main(["add", "."]), 0)
