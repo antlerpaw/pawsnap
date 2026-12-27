@@ -409,6 +409,48 @@ class PawSnapTest(unittest.TestCase):
         with self.assertRaises(PawError):
             self.repo.store_blob(b"v1\n")
 
+    def test_snapshot_id_integrity_on_load(self):
+        self.write("a.txt", "v1\n")
+        snap = self.commit_all("v1")
+        path = self.root / ".pawsnap/snapshots" / f"{snap['id']}.json"
+        raw = path.read_text()
+        # edited doc under the old id: every read path refuses, the
+        # worktree and branch tip stay untouched, verify agrees
+        doc = {"m": "forged", "a": "t", "t": 1, "f": snap["files"]}
+        path.write_text(pawsnap.canonical(doc).decode())
+        for fn in (lambda: self.repo.load_snapshot(snap["id"]),
+                   lambda: pawsnap.history(self.repo, snap["id"]),
+                   lambda: pawsnap.op_checkout(self.repo, "main", force=True),
+                   lambda: pawsnap.op_push(self.repo, "https://hub.example/x")):
+            with self.assertRaises(PawError):
+                fn()
+        self.assertEqual(pawsnap.main(["w"]), 1)
+        self.assertEqual(pawsnap.main(["l"]), 1)
+        self.assertEqual((self.root / "a.txt").read_text(), "v1\n")
+        self.assertIn(f"!snap:{snap['id'][:8]}", pawsnap.op_verify(self.repo))
+        path.write_text(raw)
+        self.assertEqual(pawsnap.op_verify(self.repo), [])
+        # hash-correct doc with crafted field types still refuses on
+        # load instead of crashing history or following a bad parent
+        for bad in ({"m": "x", "a": "t", "t": 1, "f": snap["files"],
+                     "p": ["../x"]},
+                    {"m": "x", "a": "t", "t": 1, "f": snap["files"],
+                     "p": [42]},
+                    {"m": ["x"], "a": "t", "t": 1, "f": snap["files"]},
+                    {"m": "x", "a": "t", "t": 1, "f": {"a.txt": 42}}):
+            sid = pawsnap.sha256_hex(pawsnap.canonical(bad))
+            pawsnap.write_json(
+                self.root / ".pawsnap/snapshots" / f"{sid}.json", bad)
+            with self.assertRaises(PawError, msg=str(bad)):
+                self.repo.load_snapshot(sid)
+            (self.root / ".pawsnap/snapshots" / f"{sid}.json").unlink()
+        # a snapshot file whose name is not a hash never loads by prefix
+        (self.root / ".pawsnap/snapshots" / "abc.json").write_text(raw)
+        with self.assertRaises(PawError):
+            self.repo.load_snapshot("abc")
+        (self.root / ".pawsnap/snapshots" / "abc.json").unlink()
+        self.assertEqual(pawsnap.op_verify(self.repo), [])
+
     def test_cli_end_to_end(self):
         self.write("a.txt", "cli\n")
         self.assertEqual(pawsnap.main(["add", "."]), 0)

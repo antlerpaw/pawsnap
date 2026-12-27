@@ -229,9 +229,23 @@ class Repo:
         if len(matches) > 1:
             raise PawError(f"!ambig:{snapshot_id}")
         doc = read_json(self.den / "snapshots" / f"{matches[0]}.json", {})
-        if not isinstance(doc, dict) \
-                or not isinstance(doc.get("f", doc.get("files", {})), dict) \
-                or not isinstance(doc.get("p", doc.get("parents", [])), list):
+        files = doc.get("f", doc.get("files", {})) if isinstance(doc, dict) else None
+        parents = doc.get("p", doc.get("parents", [])) if isinstance(doc, dict) else None
+        # the filename is the id, and the id is the hash of the doc:
+        # a renamed or edited snapshot must refuse on every read path
+        # (log/show/checkout/commit-parent/push), not only in verify.
+        # Field types are checked too, so a crafted doc cannot crash
+        # history or smuggle a non-hash parent/blob past the readers.
+        if not isinstance(doc, dict) or not safe_hash(matches[0]) \
+                or sha256_hex(canonical(
+                    {k: v for k, v in doc.items() if k != "id"})) != matches[0] \
+                or not isinstance(files, dict) \
+                or not all(isinstance(h, str) for h in files.values()) \
+                or not isinstance(parents, list) \
+                or not all(safe_hash(p) for p in parents) \
+                or not all(isinstance(doc.get(k, ""), str)
+                           for k in ("m", "message", "a", "author",
+                                     "b", "branch")):
             raise PawError(f"!snap:{matches[0][:8]}")
         return expand(doc, matches[0])
 
@@ -603,6 +617,7 @@ def op_push(repo: Repo, target: str) -> str:
     """p <hub-url>/<den>: POST head snapshot+blobs, compact envelope."""
     sid = repo.head_snapshot_id()
     if not sid: raise PawError("!empty")
+    repo.load_snapshot(sid)  # never push a doc whose id lies about it
     raw = read_json(repo.den / "snapshots" / f"{sid}.json", {})
     raw.pop("id", None)
     files = raw.get("f", raw.get("files", {}))
@@ -689,6 +704,7 @@ def main(argv: list[str] | None = None) -> int:
                 if not safe_branch(args.name): raise PawError(f"!branch:{args.name}")
                 if args.name in repo.branches(): raise PawError(f"!exists:{args.name}")
                 tip = repo.head_snapshot_id()
+                if tip: repo.load_snapshot(tip)
                 write_text(repo.den / "branches" / args.name, (tip + "\n") if tip else "")
                 print(f"+{args.name}")
             else:
@@ -698,6 +714,7 @@ def main(argv: list[str] | None = None) -> int:
             print(op_checkout(repo, args.ref, force=args.force))
         elif args.cmd == "show":
             sid = repo.resolve(args.ref)
+            repo.load_snapshot(sid)  # HEAD/branch refs skip load in resolve
             if human: print(json.dumps(repo.load_snapshot(sid), sort_keys=True, separators=(",", ":")))
             else: print(read_text(repo.den / "snapshots" / f"{sid}.json").strip())
         elif args.cmd == "verify":
