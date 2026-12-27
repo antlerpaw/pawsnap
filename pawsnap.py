@@ -255,7 +255,9 @@ class Repo:
             raise PawError(f"!symlink:{h[:8]}")
         if p.exists() and not p.is_file():
             raise PawError(f"!blob:{h[:8]}")
-        if not p.exists():
+        # an existing blob whose bytes no longer hash to its name is
+        # corrupt, not a cache hit: repair it from the data in hand
+        if not p.exists() or sha256_hex(p.read_bytes()) != h:
             tmp = p.with_suffix(".tmp")
             if tmp.is_symlink():
                 raise PawError(f"!symlink:{tmp.name}")
@@ -267,9 +269,12 @@ class Repo:
         if not safe_hash(h):
             raise PawError(f"!blob-hash:{str(h)[:8]}")
         p = self.den / "blobs" / h
-        if p.is_symlink() or not p.exists():
+        if p.is_symlink() or not p.is_file():
             raise PawError(f"!no-blob:{h[:8]}")
-        return p.read_bytes()
+        data = p.read_bytes()
+        if sha256_hex(data) != h:
+            raise PawError(f"!blob:{h[:8]}")
+        return data
 
     def link_parent(self, rel: str) -> bool:
         """True if an existing parent component of rel is a symlink,
@@ -414,6 +419,9 @@ def op_commit(repo: Repo, message: str, author: str) -> dict:
             raise PawError(f"!path:{rel}")
         if not safe_hash(h):
             raise PawError(f"!blob-hash:{str(h)[:8]}")
+        # a crafted basket must not commit a ghost or corrupt blob
+        # into history: every staged blob must exist and hash true
+        repo.read_blob(h)
     parent = repo.head_snapshot_id()
     if parent is not None and repo.manifest_of(parent) == basket:
         raise PawError("!same")
@@ -475,11 +483,9 @@ def op_checkout(repo: Repo, ref: str, force: bool = False) -> str:
         if not safe_rel(rel) or repo.link_parent(rel):
             raise PawError(f"!path:{rel}")
     for h in sorted(set(target.values()), key=str):
-        if not safe_hash(h):
-            raise PawError(f"!blob-hash:{str(h)[:8]}")
-        if (repo.den / "blobs" / h).is_symlink() \
-                or not (repo.den / "blobs" / h).exists():
-            raise PawError(f"!no-blob:{h[:8]}")
+        # existence is not enough: a corrupt blob must refuse here,
+        # before any worktree file is removed or overwritten
+        repo.read_blob(h)
     st = status(repo)
     if not force and (st["staged"] or st["unstaged"]):
         raise PawError("!dirty:" + ",".join(st["staged"] + st["unstaged"]))

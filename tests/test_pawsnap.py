@@ -367,6 +367,48 @@ class PawSnapTest(unittest.TestCase):
             (self.root / ".pawsnap/snapshots" / f"{sid}.json").unlink()
         self.assertEqual(pawsnap.op_verify(self.repo), [])
 
+    def test_blob_integrity_commit_read_store_checkout(self):
+        self.write("a.txt", "v1\n")
+        snap = self.commit_all("v1")
+        h = snap["files"]["a.txt"]
+        blob = self.root / ".pawsnap/blobs" / h
+        snaps = lambda: sorted(
+            p.name for p in (self.root / ".pawsnap/snapshots").glob("*.json"))
+        before = snaps()
+        # crafted basket naming a ghost blob: commit refuses, tip and
+        # snapshot set unchanged (no ghost enters history)
+        self.repo.set_basket({"a.txt": "1" * 64})
+        with self.assertRaises(PawError):
+            pawsnap.op_commit(self.repo, "ghost", "tester")
+        self.assertEqual(self.repo.head_snapshot_id(), snap["id"])
+        self.assertEqual(snaps(), before)
+        # corrupt blob: commit, read, checkout and diff all refuse,
+        # and checkout leaves the worktree file untouched
+        self.repo.set_basket(dict(snap["files"]))
+        blob.write_bytes(b"corrupt")
+        with self.assertRaises(PawError):
+            pawsnap.op_commit(self.repo, "corrupt", "tester")
+        with self.assertRaises(PawError):
+            self.repo.read_blob(h)
+        with self.assertRaises(PawError):
+            pawsnap.op_checkout(self.repo, "main", force=True)
+        self.assertEqual((self.root / "a.txt").read_text(), "v1\n")
+        with self.assertRaises(PawError):
+            pawsnap.diff_manifests(self.repo, snap["files"], {},
+                                   "a", "b")
+        self.assertEqual(snaps(), before)
+        # re-adding the same content repairs the corrupt blob in place
+        pawsnap.op_add(self.repo, ["."])
+        self.assertEqual(self.repo.read_blob(h), b"v1\n")
+        self.assertEqual(pawsnap.op_verify(self.repo), [])
+        # a directory squatting on a blob name is an error, not a crash
+        blob.unlink()
+        blob.mkdir()
+        with self.assertRaises(PawError):
+            self.repo.read_blob(h)
+        with self.assertRaises(PawError):
+            self.repo.store_blob(b"v1\n")
+
     def test_cli_end_to_end(self):
         self.write("a.txt", "cli\n")
         self.assertEqual(pawsnap.main(["add", "."]), 0)

@@ -5,4 +5,4 @@ out: `.`=none/clean `+x`=added/created `-x`=removed `S/U/?:x`=staged/unstaged/un
 doc `.pawsnap/snapshots/<id>.json`: `{"p":[parent],"b":"br(!main)","m":"msg","a":"who","t":epoch,"f":{"path":"sha256"},"o":[gitsha,repo]}` omit p/b if default; id=sha256(canonical JSON sorted,no-space)=filename,not stored. blobs `.pawsnap/blobs/<sha256>` once. basket=staged f-map. `.pawignore` globs.
 v1 long docs read+verify. push: PAW_TOKEN env, POST {b,s,bl:{sha:b64}} ff-only.
 ex: `paw i x;cd x;echo woof>a;paw a .;paw c first;paw s;paw l;paw v`
-v checks HEAD, branch tips, basket, parents, snapshot ids, blobs: dangling/crafted state never verifies clean.
+v checks HEAD, branch tips, basket, parents, snapshot ids, blobs: dangling/crafted state never verifies clean. Blob bytes must hash to their name on commit/read/checkout/diff/push; ghost or corrupt staged blob never commits, re-add repairs a corrupt blob.
