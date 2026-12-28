@@ -1262,6 +1262,49 @@ class PawSnapTest(unittest.TestCase):
         probs = pawsnap.op_verify(self.repo)
         self.assertEqual(probs.count("!den-dir:branches"), 1, repr(probs))
 
+    def test_branch_name_length_integrity(self):
+        # a branch name is one filename component: past 255 bytes
+        # branch create crashed ENAMETOOLONG, a hash-correct
+        # snapshot with b=<300 chars> loaded and verified clean,
+        # and HEAD naming one was accepted as a branch
+        self.write("a.txt", "x\n"); self.commit_all("one")
+        for name in ("a" * 256, "a" * 300, "ż" * 128, "a\ud800"):
+            self.assertFalse(pawsnap.safe_branch(name), repr(name[:8]))
+            self.assertEqual(pawsnap.main(["branch", name]), 1)
+            with self.assertRaises(PawError):
+                self.repo.set_head(name)
+        self.assertEqual(self.repo.branches(), ["main"])
+        # exactly at the cap still works, ASCII and unicode bytes
+        for name in ("a" * 255, "ż" * 127):
+            self.assertTrue(pawsnap.safe_branch(name))
+            self.assertEqual(pawsnap.main(["branch", name]), 0)
+        self.assertEqual(pawsnap.op_verify(self.repo), [])
+        # crafted snapshot branch field past the cap refuses on
+        # load and reports in verify; at the cap it still loads
+        for name, ok in (("b" * 255, True), ("b" * 256, False)):
+            doc = {"m": "x", "a": "t", "t": 1, "f": {}, "b": name}
+            sid = pawsnap.sha256_hex(pawsnap.canonical(doc))
+            (self.root / ".pawsnap/snapshots" / f"{sid}.json").write_text(
+                pawsnap.canonical(doc).decode())
+            if ok:
+                self.assertEqual(
+                    self.repo.load_snapshot(sid)["branch"], name)
+                self.assertEqual(pawsnap.op_verify(self.repo), [])
+            else:
+                with self.assertRaises(PawError):
+                    self.repo.load_snapshot(sid)
+                self.assertIn(f"!snap:{sid[:8]}",
+                              pawsnap.op_verify(self.repo))
+            (self.root / ".pawsnap/snapshots" / f"{sid}.json").unlink()
+        # HEAD naming an over-cap branch refuses, never a branch
+        (self.root / ".pawsnap/HEAD").write_text("a" * 300 + "\n")
+        with self.assertRaises(PawError):
+            self.repo.current_branch()
+        self.assertTrue(any(p.startswith("!branch:")
+                            for p in pawsnap.op_verify(self.repo)))
+        (self.root / ".pawsnap/HEAD").write_text("main\n")
+        self.assertEqual(pawsnap.op_verify(self.repo), [])
+
     def test_cli_end_to_end(self):
         self.write("a.txt", "cli\n")
         self.assertEqual(pawsnap.main(["add", "."]), 0)

@@ -196,9 +196,16 @@ def snap_doc_ok(doc, sid: str | None = None) -> bool:
 
 
 def safe_branch(name: str) -> bool:
+    # a branch name is one filename component under branches/, so
+    # past 255 bytes it can never exist: branch create crashed with
+    # ENAMETOOLONG, a hash-correct snapshot carrying b=<300 chars>
+    # loaded and verified clean, and HEAD naming one was accepted
+    # as a branch. Byte length, not chars: unicode names hit the
+    # component cap sooner. Checked last, after the alnum test has
+    # excluded surrogates encode() would choke on.
     return bool(name) and name != "HEAD" and ".." not in name \
         and all(c.isalnum() or c in "._-" for c in name) \
-        and name[0].isalnum()
+        and name[0].isalnum() and len(name.encode()) <= 255
 
 
 def _no_dup_keys(pairs):
