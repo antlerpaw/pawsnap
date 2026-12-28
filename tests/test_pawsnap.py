@@ -728,6 +728,65 @@ class PawSnapTest(unittest.TestCase):
                          "v1")
         self.assertEqual(pawsnap.op_verify(self.repo), [])
 
+    def test_total_path_length_integrity(self):
+        self.write("a.txt", "x\n")
+        snap = self.commit_all("v1")
+        blob = snap["files"]["a.txt"]
+        den = self.root / ".pawsnap"
+        # every component legal (200 bytes) but the whole path past
+        # PATH_MAX: hash-correct doc verified clean and loaded, then
+        # checkout crashed with OSError. Now load refuses, verify
+        # reports, checkout/basket refuse with PawError, no crash.
+        long_rel = "/".join(["d" * 200] * 25 + ["f.txt"])
+        self.assertGreater(len(long_rel), 4096)
+        self.assertFalse(pawsnap.safe_rel(long_rel))
+        doc = {"m": "x", "a": "y", "t": 1, "f": {long_rel: blob}}
+        sid = pawsnap.sha256_hex(pawsnap.canonical(doc))
+        pawsnap.write_json(den / "snapshots" / f"{sid}.json", doc)
+        with self.assertRaises(PawError):
+            self.repo.load_snapshot(sid)
+        problems = pawsnap.op_verify(self.repo)
+        self.assertIn(f"!snap:{sid[:8]}", problems)
+        self.assertTrue(any(p.startswith("!path:") for p in problems))
+        with self.assertRaises(PawError):
+            pawsnap.op_checkout(self.repo, sid, force=True)
+        (den / "snapshots" / f"{sid}.json").unlink()
+        # crafted basket with the same path: verify reports, commit
+        # and checkout refuse, tip and worktree untouched
+        tip = self.repo.head_snapshot_id()
+        self.repo.set_basket({long_rel: blob})
+        self.assertTrue(any(p.startswith("!basket-path:")
+                            for p in pawsnap.op_verify(self.repo)))
+        with self.assertRaises(PawError):
+            pawsnap.op_commit(self.repo, "bad", "t")
+        self.assertEqual(self.repo.head_snapshot_id(), tip)
+        with self.assertRaises(PawError):
+            pawsnap.op_checkout(self.repo, "main", force=True)
+        self.assertEqual((self.root / "a.txt").read_text(), "x\n")
+        # under the rel cap but overflowing once this root is
+        # prefixed: checkout preflight still refuses, never crashes
+        target_len = min(4094, 4096 - len(self.root.as_posix()))
+        chars = ["e"] * target_len
+        for i in range(200, target_len, 201):
+            chars[i] = "/"
+        near = "".join(chars)
+        self.assertTrue(pawsnap.safe_rel(near), len(near))
+        self.assertGreaterEqual(
+            len((self.root / near).as_posix().encode()), 4096)
+        self.repo.set_basket({near: blob})
+        with self.assertRaises(PawError):
+            pawsnap.op_checkout(self.repo, "main", force=True)
+        self.assertEqual((self.root / "a.txt").read_text(), "x\n")
+        # legit deep-but-sane path still commits, verifies, checks out
+        deep = "/".join(["sub"] * 10 + ["deep.txt"])
+        self.write(deep, "deep\n")
+        self.repo.set_basket(dict(snap["files"]))
+        snap2 = self.commit_all("deep")
+        self.assertIn(deep, snap2["files"])
+        self.assertEqual(pawsnap.op_verify(self.repo), [])
+        self.assertEqual(pawsnap.op_checkout(self.repo, "main",
+                                             force=True), "@main")
+
     def test_cli_end_to_end(self):
         self.write("a.txt", "cli\n")
         self.assertEqual(pawsnap.main(["add", "."]), 0)

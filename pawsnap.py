@@ -79,10 +79,15 @@ def expand(doc: dict, sid: str) -> dict:
 def safe_rel(rel: str) -> bool:
     """Manifest path must stay inside the worktree, out of den/.git.
     NUL/lone surrogates and >255-byte components can never be real
-    files here; a crafted one must refuse, not crash checkout."""
+    files here; a crafted one must refuse, not crash checkout. The
+    whole path is capped too: many legal components can still add up
+    past PATH_MAX (4096 with the root prefix and NUL), and such a
+    manifest verified clean, loaded, then crashed checkout midway
+    with OSError instead of refusing in preflight."""
     if not rel or "\\" in rel or rel.startswith("/") \
             or any(ord(c) == 0 or 0xD800 <= ord(c) <= 0xDFFF
-                   for c in rel):
+                   for c in rel) \
+            or len(rel.encode()) > 4094:
         return False
     parts = rel.split("/")
     return all(p not in ("", ".", "..") and len(p.encode()) <= 255
@@ -607,7 +612,11 @@ def op_checkout(repo: Repo, ref: str, force: bool = False) -> str:
     # not write outside the root (../, absolute, .pawsnap/, .git/),
     # and a missing blob must not leave a half-checked-out tree
     for rel in sorted(set(target) | current_tracked):
-        if not safe_rel(rel) or repo.link_parent(rel):
+        # root-aware PATH_MAX: a rel under the cap can still overflow
+        # once this root is prefixed; refuse before touching anything
+        if not safe_rel(rel) \
+                or len((repo.root / rel).as_posix().encode()) >= 4096 \
+                or repo.link_parent(rel):
             raise PawError(f"!path:{rel}")
     # a crafted basket holding both a file and a path under it must
     # refuse here, before removal unlinks a directory and crashes
