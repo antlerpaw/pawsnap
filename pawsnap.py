@@ -130,9 +130,11 @@ def read_json(path: Path, default):
         raise PawError(f"!symlink:{path.name}")
     if not path.exists():
         return default
+    if not path.is_file():
+        raise PawError(f"!json:{path.name}")
     try:
         return json.loads(path.read_text(encoding="utf-8"))
-    except (ValueError, UnicodeDecodeError):
+    except (ValueError, UnicodeDecodeError, OSError):
         raise PawError(f"!json:{path.name}")
 
 
@@ -148,7 +150,10 @@ def read_text(path: Path) -> str:
         raise PawError(f"!symlink:{path.name}")
     if not path.is_file():
         raise PawError(f"!no-file:{path.name}")
-    return path.read_text(encoding="utf-8")
+    try:
+        return path.read_text(encoding="utf-8")
+    except (UnicodeDecodeError, OSError):
+        raise PawError(f"!text:{path.name}")
 
 
 def write_json(path: Path, obj) -> None:
@@ -243,6 +248,8 @@ class Repo:
 
     def branches(self) -> list[str]:
         d = self.den / "branches"
+        if d.exists() and not d.is_dir():
+            raise PawError("!den-dir:branches")
         return sorted(p.name for p in d.iterdir() if p.is_file()) if d.exists() else []
 
     def branch_tip(self, branch: str) -> str | None:
@@ -366,7 +373,13 @@ class Repo:
         p = self.root / ".pawignore"
         if p.is_symlink() or not p.exists():
             return []
-        return [line.strip() for line in p.read_text(encoding="utf-8").splitlines()
+        if not p.is_file():
+            raise PawError("!ignore")
+        try:
+            lines = p.read_text(encoding="utf-8").splitlines()
+        except (UnicodeDecodeError, OSError):
+            raise PawError("!ignore")
+        return [line.strip() for line in lines
                 if line.strip() and not line.strip().startswith("#")]
 
     def is_ignored(self, rel: str, patterns: list[str]) -> bool:
@@ -584,8 +597,15 @@ def op_verify(repo: Repo) -> list[str]:
             problems.append(f"!no-branch:{head}")
     except PawError as exc:
         problems.append(str(exc))
+    for sub in ("branches", "snapshots", "blobs"):
+        if not (repo.den / sub).is_dir():
+            problems.append(f"!den-dir:{sub}")
+    try:
+        repo.ignore_patterns()
+    except PawError as exc:
+        problems.append(str(exc))
     branches_dir = repo.den / "branches"
-    if branches_dir.exists():
+    if branches_dir.is_dir():
         for bp in sorted(branches_dir.iterdir()):
             if bp.is_symlink():
                 problems.append(f"!symlink:{bp.name}")

@@ -9,3 +9,4 @@ v checks HEAD, branch tips, basket, parents, snapshot ids, blobs: dangling/craft
 Snapshot id must hash-match its doc on every read (log/show/checkout/branch/push), not only verify; crafted field types refuse instead of crashing.
 den.json marker validated on find/verify: crafted, future-format, symlink or non-file marker refuses (v1 {"format":1} and hub {"f":2,"o":owner} still open).
 Snapshot t/o fields validated on load+verify: huge/bool/string time and short/typed origin refuse, never crash or verify clean; verify reports blob-dir and missing HEAD.
+Den entry type/encoding validated: non-UTF8 HEAD/branch/.pawignore, directory basket/snapshot and file-as-branches refuse on read and report in verify, never crash.\n

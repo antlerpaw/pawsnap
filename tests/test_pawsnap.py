@@ -535,6 +535,56 @@ class PawSnapTest(unittest.TestCase):
         head.write_text("main\n")
         self.assertEqual(pawsnap.op_verify(self.repo), [])
 
+    def test_den_entry_type_encoding_integrity(self):
+        self.write("a.txt", "v1\n")
+        snap = self.commit_all("v1")
+        den = self.root / ".pawsnap"
+        # non-UTF8 HEAD/branch: PawError on read, reported in verify
+        head = den / "HEAD"; head.write_bytes(b"\xff\xfe")
+        with self.assertRaises(PawError):
+            pawsnap.status(self.repo)
+        self.assertIn("!text:HEAD", pawsnap.op_verify(self.repo))
+        head.write_text("main\n")
+        tip = den / "branches/main"; raw_tip = tip.read_text()
+        tip.write_bytes(b"\xff")
+        with self.assertRaises(PawError):
+            self.repo.branch_tip("main")
+        self.assertIn("!snap:main", pawsnap.op_verify(self.repo))
+        tip.write_text(raw_tip)
+        # directory squatting on basket.json / a snapshot doc
+        basket = den / "basket.json"; raw_basket = basket.read_text()
+        basket.unlink(); basket.mkdir()
+        with self.assertRaises(PawError):
+            self.repo.basket()
+        self.assertIn("!basket", pawsnap.op_verify(self.repo))
+        basket.rmdir(); basket.write_text(raw_basket)
+        fake = den / "snapshots/deadbeef.json"; fake.mkdir()
+        with self.assertRaises(PawError):
+            self.repo.load_snapshot("deadbeef")
+        self.assertIn("!json:deadbeef", pawsnap.op_verify(self.repo))
+        fake.rmdir()
+        # branches replaced by a file: no iterdir crash, verify reports
+        import shutil
+        shutil.rmtree(den / "branches")
+        (den / "branches").write_text("x")
+        with self.assertRaises(PawError):
+            self.repo.branches()
+        self.assertIn("!den-dir:branches", pawsnap.op_verify(self.repo))
+        (den / "branches").unlink(); (den / "branches").mkdir()
+        (den / "branches/main").write_text(raw_tip)
+        # crafted .pawignore (non-UTF8 or directory) refuses, reports
+        ignore = self.root / ".pawignore"; ignore.write_bytes(b"\xff")
+        with self.assertRaises(PawError):
+            pawsnap.status(self.repo)
+        self.assertIn("!ignore", pawsnap.op_verify(self.repo))
+        ignore.unlink(); ignore.mkdir()
+        with self.assertRaises(PawError):
+            pawsnap.status(self.repo)
+        self.assertIn("!ignore", pawsnap.op_verify(self.repo))
+        ignore.rmdir()
+        self.assertEqual(pawsnap.op_verify(self.repo), [])
+        self.assertEqual(self.repo.load_snapshot(snap["id"])["message"], "v1")
+
     def test_cli_end_to_end(self):
         self.write("a.txt", "cli\n")
         self.assertEqual(pawsnap.main(["add", "."]), 0)
