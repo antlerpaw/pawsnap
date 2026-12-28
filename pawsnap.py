@@ -77,12 +77,26 @@ def expand(doc: dict, sid: str) -> dict:
 
 
 def safe_rel(rel: str) -> bool:
-    """Manifest path must stay inside the worktree, out of den/.git."""
-    if not rel or "\\" in rel or rel.startswith("/"):
+    """Manifest path must stay inside the worktree, out of den/.git.
+    NUL/lone surrogates and >255-byte components can never be real
+    files here; a crafted one must refuse, not crash checkout."""
+    if not rel or "\\" in rel or rel.startswith("/") \
+            or any(ord(c) == 0 or 0xD800 <= ord(c) <= 0xDFFF
+                   for c in rel):
         return False
     parts = rel.split("/")
-    return all(p not in ("", ".", "..") for p in parts) \
+    return all(p not in ("", ".", "..") and len(p.encode()) <= 255
+               for p in parts) \
         and parts[0] not in ALWAYS_SKIP
+
+
+def tree_conflicts(paths) -> list[str]:
+    """Paths that sit under another manifest path: a file cannot also
+    be a directory, so {"a": h, "a/b": h} can never check out."""
+    seen = set(paths)
+    return sorted(rel for rel in seen
+                  if any("/".join(rel.split("/")[:i]) in seen
+                         for i in range(1, len(rel.split("/")))))
 
 
 def safe_hash(h) -> bool:
@@ -117,6 +131,7 @@ def snap_doc_ok(doc) -> bool:
         and isinstance(files, dict) \
         and all(safe_rel(rel) and safe_hash(h)
                 for rel, h in files.items()) \
+        and not tree_conflicts(files) \
         and isinstance(parents, list) \
         and all(safe_hash(p) for p in parents) \
         and len(set(parents)) == len(parents) \
@@ -496,6 +511,9 @@ def op_commit(repo: Repo, message: str, author: str) -> dict:
     basket = repo.basket()
     if not isinstance(basket, dict):
         raise PawError("!basket")
+    conflicts = tree_conflicts(basket)
+    if conflicts:
+        raise PawError(f"!path:{conflicts[0]}")
     for rel, h in sorted(basket.items()):
         if not safe_rel(rel):
             raise PawError(f"!path:{rel}")
@@ -564,6 +582,11 @@ def op_checkout(repo: Repo, ref: str, force: bool = False) -> str:
     for rel in sorted(set(target) | current_tracked):
         if not safe_rel(rel) or repo.link_parent(rel):
             raise PawError(f"!path:{rel}")
+    # a crafted basket holding both a file and a path under it must
+    # refuse here, before removal unlinks a directory and crashes
+    conflicts = tree_conflicts(current_tracked)
+    if conflicts:
+        raise PawError(f"!path:{conflicts[0]}")
     for h in sorted(set(target.values()), key=str):
         # existence is not enough: a corrupt blob must refuse here,
         # before any worktree file is removed or overwritten
@@ -635,6 +658,8 @@ def op_verify(repo: Repo) -> list[str]:
     except PawError:
         problems.append("!basket")
         basket = {}
+    for rel in tree_conflicts(basket):
+        problems.append(f"!basket-tree:{rel}")
     for rel, h in sorted(basket.items()):
         if not safe_rel(rel):
             problems.append(f"!basket-path:{rel}")

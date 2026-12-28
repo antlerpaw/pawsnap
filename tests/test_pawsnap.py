@@ -614,6 +614,44 @@ class PawSnapTest(unittest.TestCase):
         (den / "snapshots" / f"{ok}.json").unlink()
         self.assertEqual(pawsnap.op_verify(self.repo), [])
 
+    def test_manifest_tree_shape_integrity(self):
+        self.write("a/b.txt", "nested\n")
+        self.write("a/c.txt", "sibling\n")
+        snap = self.commit_all("v1")
+        blob = snap["files"]["a/b.txt"]
+        den = self.root / ".pawsnap"
+        # hash-correct crafted manifests that can never check out:
+        # a file that is also a directory, NUL/surrogate/oversize
+        # components. Load refuses, verify reports, never clean.
+        for files in ({"a": blob, "a/b": blob},
+                      {"a/b": blob, "a/b/c/d": blob},
+                      {"a\x00b": blob}, {"a\ud800b": blob},
+                      {"x" * 256: blob}):
+            doc = {"m": "x", "a": "y", "t": 1, "f": files}
+            sid = pawsnap.sha256_hex(pawsnap.canonical(doc))
+            pawsnap.write_json(den / "snapshots" / f"{sid}.json", doc)
+            with self.assertRaises(PawError, msg=str(files)):
+                self.repo.load_snapshot(sid)
+            self.assertIn(f"!snap:{sid[:8]}",
+                          pawsnap.op_verify(self.repo), str(files))
+            (den / "snapshots" / f"{sid}.json").unlink()
+        # crafted basket with the same conflict: verify reports it,
+        # commit and checkout refuse with PawError, nothing written
+        tip = self.repo.head_snapshot_id()
+        self.repo.set_basket({"a": blob, "a/b": blob})
+        self.assertIn("!basket-tree:a/b", pawsnap.op_verify(self.repo))
+        with self.assertRaises(PawError):
+            pawsnap.op_commit(self.repo, "bad", "t")
+        self.assertEqual(self.repo.head_snapshot_id(), tip)
+        with self.assertRaises(PawError):
+            pawsnap.op_checkout(self.repo, "main", force=True)
+        self.assertEqual((self.root / "a/b.txt").read_text(), "nested\n")
+        # legit nested manifest still loads, verifies, checks out
+        self.repo.set_basket(dict(snap["files"]))
+        self.assertEqual(pawsnap.op_verify(self.repo), [])
+        self.assertEqual(pawsnap.op_checkout(self.repo, "main",
+                                             force=True), "@main")
+
     def test_cli_end_to_end(self):
         self.write("a.txt", "cli\n")
         self.assertEqual(pawsnap.main(["add", "."]), 0)
