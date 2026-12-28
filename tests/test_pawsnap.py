@@ -1435,6 +1435,64 @@ class PawSnapTest(unittest.TestCase):
             (den / "pipe").unlink()
         self.assertEqual(pawsnap.op_verify(self.repo), [])
 
+    def test_oversize_den_metadata_never_ooms(self):
+        # den metadata was read whole: a sparse multi-GB HEAD,
+        # branch tip, den.json, basket, snapshot or .pawignore
+        # OOMed (or burned minutes) verify/status/load instead of
+        # refusing like every other crafted den entry. Sparse
+        # truncates past each cap must refuse/report at once,
+        # while padded-to-the-cap legit files still work.
+        self.write("a.txt", "x\n"); snap = self.commit_all("one")
+        den = self.root / ".pawsnap"
+
+        def sparse(p, size):
+            with open(p, "wb") as f:
+                f.truncate(size)
+
+        head = den / "HEAD"
+        head.write_text("main" + " " * (pawsnap.MAX_TEXT_BYTES - 4))
+        self.assertEqual(self.repo.current_branch(), "main")
+        sparse(head, pawsnap.MAX_TEXT_BYTES + 1)
+        with self.assertRaises(PawError):
+            pawsnap.status(self.repo)
+        self.assertIn("!text:HEAD", pawsnap.op_verify(self.repo))
+        head.write_text("main\n")
+        tip = den / "branches/main"; raw_tip = tip.read_text()
+        tip.write_text(raw_tip.strip()
+                       + " " * (pawsnap.MAX_TEXT_BYTES - 64))
+        self.assertEqual(self.repo.branch_tip("main"), snap["id"])
+        sparse(tip, pawsnap.MAX_TEXT_BYTES + 1)
+        with self.assertRaises(PawError):
+            self.repo.branch_tip("main")
+        self.assertIn("!snap:main", pawsnap.op_verify(self.repo))
+        tip.write_text(raw_tip)
+        for name, want in (("den.json", "!json:den.json"),
+                           ("basket.json", "!basket")):
+            p = den / name; raw = p.read_bytes()
+            sparse(p, pawsnap.MAX_JSON_BYTES + 1)
+            with self.assertRaises(PawError):
+                Repo.find(self.root) if name == "den.json" \
+                    else self.repo.basket()
+            self.assertIn(want, pawsnap.op_verify(self.repo))
+            p.write_bytes(raw)
+        doc = den / "snapshots" / f"{snap['id']}.json"
+        raw = doc.read_bytes()
+        sparse(doc, pawsnap.MAX_JSON_BYTES + 1)
+        with self.assertRaises(PawError):
+            self.repo.load_snapshot(snap["id"])
+        self.assertIn(f"!json:{snap['id'][:8]}",
+                      pawsnap.op_verify(self.repo))
+        doc.write_bytes(raw)
+        ignore = self.root / ".pawignore"
+        sparse(ignore, pawsnap.MAX_IGNORE_BYTES + 1)
+        with self.assertRaises(PawError):
+            pawsnap.status(self.repo)
+        self.assertIn("!ignore", pawsnap.op_verify(self.repo))
+        ignore.unlink()
+        self.assertEqual(pawsnap.op_verify(self.repo), [])
+        self.assertEqual(self.repo.load_snapshot(snap["id"])["message"],
+                         "one")
+
     def test_markerless_den_never_falls_through_to_ancestor(self):
         # a .pawsnap entry with no den.json behind it (empty or
         # half-made den dir, file/FIFO squatter, dangling or empty

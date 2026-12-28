@@ -42,6 +42,15 @@ SHORT={"p":"parents","b":"branch","m":"message","a":"author","t":"time","f":"fil
 HELP="i[path] a<path..> s c<msg> l[ref] d[-s][a b] b[name] o<ref>[-f] w[ref] v p<hub/den> ? -H"
 DEFAULT_BRANCH = "main"
 ALWAYS_SKIP = {DEN, ".git", "__pycache__"}
+# Den metadata is crafted input too: HEAD/branch files hold at most
+# a 255-byte name or a 64-char hash, a JSON doc a manifest/message
+# no op can grow past argv and file-count reason, .pawignore a
+# pattern list. A sparse multi-GB squatter on any of them was read
+# whole, so verify/status/load OOMed (or burned minutes scanning
+# zeros) instead of refusing like every other crafted den entry.
+MAX_TEXT_BYTES = 4096
+MAX_JSON_BYTES = 64 * 1024 * 1024
+MAX_IGNORE_BYTES = 1024 * 1024
 
 
 class PawError(Exception):
@@ -239,7 +248,13 @@ def read_json(path: Path, default):
     if not path.is_file():
         raise PawError(f"!json:{disp(path.name)}")
     try:
-        return json.loads(path.read_text(encoding="utf-8"),
+        if path.stat().st_size > MAX_JSON_BYTES:
+            raise PawError(f"!json:{disp(path.name)}")
+        with path.open("rb") as f:
+            raw = f.read(MAX_JSON_BYTES + 1)
+        if len(raw) > MAX_JSON_BYTES:
+            raise PawError(f"!json:{disp(path.name)}")
+        return json.loads(raw.decode("utf-8"),
                           object_pairs_hook=_no_dup_keys)
     except (ValueError, UnicodeDecodeError, OSError, RecursionError):
         # RecursionError: a crafted deeply nested doc (den, basket or
@@ -269,13 +284,19 @@ def write_text(path: Path, text: str) -> None:
     path.write_text(text, encoding="utf-8")
 
 
-def read_text(path: Path) -> str:
+def read_text(path: Path, limit: int = MAX_TEXT_BYTES) -> str:
     if path.is_symlink() or path.parent.is_symlink():
         raise PawError(f"!symlink:{disp(path.name)}")
     if not path.is_file():
         raise PawError(f"!no-file:{disp(path.name)}")
     try:
-        return path.read_text(encoding="utf-8")
+        if path.stat().st_size > limit:
+            raise PawError(f"!text:{disp(path.name)}")
+        with path.open("rb") as f:
+            raw = f.read(limit + 1)
+        if len(raw) > limit:
+            raise PawError(f"!text:{disp(path.name)}")
+        return raw.decode("utf-8")
     except (UnicodeDecodeError, OSError):
         raise PawError(f"!text:{disp(path.name)}")
 
@@ -506,7 +527,7 @@ class Repo:
             raise PawError(f"!blob:{h[:8]}")
         # an existing blob whose bytes no longer hash to its name is
         # corrupt, not a cache hit: repair it from the data in hand
-        if not p.exists() or sha256_hex(p.read_bytes()) != h:
+        if not p.exists() or file_sha256(p) != h:
             if p.parent.exists() and not p.parent.is_dir():
                 raise PawError(f"!den-dir:{disp(p.parent.name)}")
             tmp = p.with_suffix(".tmp")
@@ -590,8 +611,8 @@ class Repo:
         if not p.is_file():
             raise PawError("!ignore")
         try:
-            lines = p.read_text(encoding="utf-8").splitlines()
-        except (UnicodeDecodeError, OSError):
+            lines = read_text(p, MAX_IGNORE_BYTES).splitlines()
+        except PawError:
             raise PawError("!ignore")
         return [line.strip() for line in lines
                 if line.strip() and not line.strip().startswith("#")]
@@ -631,7 +652,7 @@ class Repo:
         return sorted(found)
 
     def worktree_manifest(self) -> dict[str, str]:
-        return {rel: sha256_hex((self.root / rel).read_bytes())
+        return {rel: file_sha256(self.root / rel)
                 for rel in self.worktree_files()}
 
 
@@ -885,7 +906,13 @@ def op_verify(repo: Repo) -> list[str]:
             if not bp.is_file() or not safe_branch(bp.name):
                 problems.append(f"!branch:{disp(bp.name)}")
                 continue
-            tip = bp.read_text(encoding="utf-8", errors="replace").strip()
+            try:
+                tip = read_text(bp).strip()
+            except PawError:
+                # non-UTF8 or oversize tip: report like a bad tip,
+                # never read a sparse squatter whole to find out
+                problems.append(f"!snap:{disp(bp.name)}")
+                continue
             if tip and not safe_hash(tip):
                 problems.append(f"!snap:{disp(bp.name)}")
             elif tip and not (repo.den / "snapshots" / f"{tip}.json").is_file():
@@ -1105,7 +1132,7 @@ def main(argv: list[str] | None = None) -> int:
             sid = repo.resolve(args.ref)
             repo.load_snapshot(sid)  # HEAD/branch refs skip load in resolve
             if human: print(json.dumps(repo.load_snapshot(sid), sort_keys=True, separators=(",", ":")))
-            else: print(read_text(repo.den / "snapshots" / f"{sid}.json").strip())
+            else: print(read_text(repo.den / "snapshots" / f"{sid}.json", MAX_JSON_BYTES).strip())
         elif args.cmd == "verify":
             problems = op_verify(repo)
             print("\n".join(problems) if problems else "ok")
