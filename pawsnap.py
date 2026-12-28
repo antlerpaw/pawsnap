@@ -56,6 +56,16 @@ def sha256_hex(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
+def file_sha256(path: Path) -> str:
+    """Streamed hash for verify: a crafted huge/sparse blob must
+    report, not OOM the verify that only needs its hash."""
+    h = hashlib.sha256()
+    with path.open("rb") as f:
+        for chunk in iter(lambda: f.read(65536), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
 def canonical(obj) -> bytes:
     return json.dumps(obj, sort_keys=True, separators=(",", ":")).encode()
 
@@ -873,6 +883,7 @@ def op_verify(repo: Repo) -> list[str]:
                 problems.append(f"!snap:{disp(bp.name)}")
             elif tip and not (repo.den / "snapshots" / f"{tip}.json").is_file():
                 problems.append(f"!no-snap:{disp(bp.name)}:{tip[:8]}")
+    referenced: set[str] = set()
     try:
         basket = repo._basket_raw()
     except PawError:
@@ -886,9 +897,10 @@ def op_verify(repo: Repo) -> list[str]:
         if not safe_hash(h):
             problems.append(f"!basket-hash:{disp(rel)}")
             continue
+        referenced.add(h)
         blob = repo.den / "blobs" / h
         if blob.is_symlink() or not blob.is_file() \
-                or sha256_hex(blob.read_bytes()) != h:
+                or file_sha256(blob) != h:
             problems.append(f"!basket-blob:{disp(rel)}")
     for snap_path in sorted((repo.den / "snapshots").glob("*.json")):
         if snap_path.is_symlink():
@@ -922,11 +934,28 @@ def op_verify(repo: Repo) -> list[str]:
             if not safe_hash(h):
                 problems.append(f"!blob-hash:{disp(rel)}")
                 continue
+            referenced.add(h)
             blob = repo.den / "blobs" / h
             if blob.is_symlink() or not blob.is_file():
                 problems.append(f"!no-blob:{h[:8]}:{disp(rel)}")
-            elif sha256_hex(blob.read_bytes()) != h:
+            elif file_sha256(blob) != h:
                 problems.append(f"!blob:{h[:8]}:{disp(rel)}")
+    # the blob store itself is den state: only referenced blobs
+    # were checked, so an unreferenced corrupt blob, a malformed
+    # or ESC/non-UTF8 entry name, or a FIFO/directory/link named
+    # like a hash verified clean, though no op can create one and
+    # store/read refuse it later. A valid unreferenced blob is
+    # normal (add, then stage the deletion) and stays clean, as
+    # does a regular stray .tmp (non-file temps reported above).
+    blobs_dir = repo.den / "blobs"
+    if blobs_dir.is_dir() and not blobs_dir.is_symlink():
+        for bp in sorted(blobs_dir.iterdir(), key=lambda p: p.name):
+            if bp.name.endswith(".tmp") or bp.name in referenced:
+                continue  # referenced already reported per path
+            if bp.is_symlink() or not bp.is_file() \
+                    or not safe_hash(bp.name) \
+                    or file_sha256(bp) != bp.name:
+                problems.append(f"!blob:{disp(bp.name[:8])}")
     return problems
 
 

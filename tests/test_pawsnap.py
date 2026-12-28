@@ -1305,6 +1305,58 @@ class PawSnapTest(unittest.TestCase):
         (self.root / ".pawsnap/HEAD").write_text("main\n")
         self.assertEqual(pawsnap.op_verify(self.repo), [])
 
+    def test_orphan_blob_store_integrity(self):
+        # only referenced blobs were checked: an unreferenced
+        # corrupt blob, malformed/ESC/non-UTF8 entry name or
+        # FIFO/directory/link named like a hash verified clean,
+        # though no op can create one. A valid orphan is normal
+        # (add, then stage the deletion) and stays clean.
+        self.write("a.txt", "x\n"); snap = self.commit_all("one")
+        self.write("orphan.txt", "y\n")
+        pawsnap.op_add(self.repo, ["orphan.txt"])
+        (self.root / "orphan.txt").unlink()
+        pawsnap.op_add(self.repo, ["."])
+        blobs = self.root / ".pawsnap" / "blobs"
+        (blobs / "stray.tmp").write_text("leftover")
+        self.assertEqual(pawsnap.op_verify(self.repo), [])
+        (blobs / ("0" * 64)).write_text("not zeros")
+        (blobs / "evil\x1b[31m").write_text("x")
+        fd = os.open(os.fsencode(blobs) + b"/\xffbad",
+                     os.O_CREAT | os.O_WRONLY)
+        os.close(fd)
+        if hasattr(os, "mkfifo"):
+            os.mkfifo(blobs / ("1" * 64))
+        (blobs / ("2" * 64)).mkdir()
+        (blobs / ("3" * 64)).symlink_to(
+            blobs / snap["files"]["a.txt"])
+        probs = pawsnap.op_verify(self.repo)
+        for want in ("!blob:00000000", "!blob:22222222",
+                     "!blob:33333333"):
+            self.assertIn(want, probs)
+        if hasattr(os, "mkfifo"):
+            self.assertIn("!blob:11111111", probs)
+        self.assertTrue(any(x.startswith("!blob:") and "\\x1b" in x
+                            for x in probs), repr(probs))
+        self.assertFalse(any("\x1b" in x or "\n" in x
+                             or any(0xD800 <= ord(c) <= 0xDFFF
+                                    for c in x) for x in probs),
+                         repr(probs))
+        for name in ("0" * 64, "evil\x1b[31m", "2" * 64, "3" * 64):
+            p = blobs / name
+            p.rmdir() if p.is_dir() and not p.is_symlink() \
+                else p.unlink()
+        os.unlink(os.fsencode(blobs) + b"/\xffbad")
+        if hasattr(os, "mkfifo"):
+            (blobs / ("1" * 64)).unlink()
+        self.assertEqual(pawsnap.op_verify(self.repo), [])
+        # referenced corrupt blob reports per path once from the
+        # manifest checks, never again from the store scan
+        h = snap["files"]["a.txt"]
+        (blobs / h).write_text("corrupt")
+        probs = pawsnap.op_verify(self.repo)
+        self.assertIn(f"!blob:{h[:8]}:a.txt", probs)
+        self.assertNotIn(f"!blob:{h[:8]}", probs)
+
     def test_cli_end_to_end(self):
         self.write("a.txt", "cli\n")
         self.assertEqual(pawsnap.main(["add", "."]), 0)
