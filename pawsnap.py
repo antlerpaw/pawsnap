@@ -105,11 +105,24 @@ def safe_hash(h) -> bool:
         and all(c in "0123456789abcdef" for c in h)
 
 
-def snap_doc_ok(doc) -> bool:
+def snap_doc_ok(doc, sid: str | None = None) -> bool:
     """Snapshot field types, shared by load and verify so a crafted
     hash-correct doc cannot crash expand (huge t, short o) or verify
-    clean while load refuses it. v1 long and v2 short both pass."""
+    clean while load refuses it. v1 long and v2 short both pass, but
+    never mixed: a doc carrying both forms (f plus files, p plus
+    parents, ...) or an unknown key has fields every reader silently
+    ignores, so a second manifest/parent/message could hide in it
+    while verify stays clean. A stored inner id (v1) must name this
+    doc, not some other snapshot."""
     if not isinstance(doc, dict):
+        return False
+    keys = set(doc)
+    v2 = {"p", "b", "m", "a", "t", "f", "o", "id"}
+    v1 = {"parents", "branch", "message", "author", "time", "files",
+          "origin", "id"}
+    if not (keys <= v2 or keys <= v1):
+        return False
+    if "id" in doc and doc["id"] != sid:
         return False
     files = doc.get("f", doc.get("files", {}))
     parents = doc.get("p", doc.get("parents", []))
@@ -320,7 +333,7 @@ class Repo:
         # Field types are checked too (snap_doc_ok), so a crafted doc
         # cannot crash history or smuggle a bad parent/blob/time/origin
         # past the readers.
-        if not snap_doc_ok(doc) or not safe_hash(matches[0]) \
+        if not snap_doc_ok(doc, matches[0]) or not safe_hash(matches[0]) \
                 or sha256_hex(canonical(
                     {k: v for k, v in doc.items() if k != "id"})) != matches[0]:
             raise PawError(f"!snap:{matches[0][:8]}")
@@ -684,7 +697,8 @@ def op_verify(repo: Repo) -> list[str]:
             problems.append(f"!snap:{snap_path.stem[:8]}")
             continue
         body = {k: v for k, v in snap.items() if k != "id"}
-        if not safe_hash(snap_path.stem) or not snap_doc_ok(snap) \
+        if not safe_hash(snap_path.stem) \
+                or not snap_doc_ok(snap, snap_path.stem) \
                 or sha256_hex(canonical(body)) != snap_path.stem:
             problems.append(f"!snap:{snap_path.stem[:8]}")
         parents = snap.get("p", snap.get("parents", []))

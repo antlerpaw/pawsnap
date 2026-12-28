@@ -652,6 +652,42 @@ class PawSnapTest(unittest.TestCase):
         self.assertEqual(pawsnap.op_checkout(self.repo, "main",
                                              force=True), "@main")
 
+    def test_snapshot_mixed_form_and_inner_id_integrity(self):
+        self.write("a.txt", "x\n")
+        snap = self.commit_all("v1")
+        blob = snap["files"]["a.txt"]
+        den = self.root / ".pawsnap"
+        v2 = {"m": "x", "a": "y", "t": 1, "f": {"a.txt": blob}}
+        v1 = {"message": "x", "author": "y",
+              "time": "2026-01-01T00:00:00Z", "files": {"a.txt": blob}}
+        # hash-correct crafted docs whose second form/unknown field
+        # every reader silently ignores: mixed v1+v2 aliases, a lone
+        # alias from the other form, unknown key, wrong inner id.
+        # Load refuses, verify reports, never clean.
+        for doc in ({**v2, "files": {"evil.txt": blob}},
+                    {**v2, "message": "OTHER"},
+                    {**v2, "parents": [snap["id"]]},
+                    {**v2, "p": [], "parents": [snap["id"]]},
+                    {**v1, "f": {"evil.txt": blob}},
+                    {**v1, "t": 1},
+                    {**v2, "zzz": {"hidden": [1, 2]}},
+                    {**v1, "id": "0" * 64},
+                    {**v2, "id": snap["id"]}):
+            sid = pawsnap.sha256_hex(pawsnap.canonical(
+                {k: v for k, v in doc.items() if k != "id"}))
+            pawsnap.write_json(den / "snapshots" / f"{sid}.json", doc)
+            with self.assertRaises(PawError, msg=str(doc)):
+                self.repo.load_snapshot(sid)
+            self.assertIn(f"!snap:{sid[:8]}",
+                          pawsnap.op_verify(self.repo), str(doc))
+            (den / "snapshots" / f"{sid}.json").unlink()
+        # pure v1 with its own inner id and pure v2 still pass
+        sid = pawsnap.sha256_hex(pawsnap.canonical(v1))
+        pawsnap.write_json(den / "snapshots" / f"{sid}.json",
+                           {**v1, "id": sid})
+        self.assertEqual(self.repo.load_snapshot(sid)["message"], "x")
+        self.assertEqual(pawsnap.op_verify(self.repo), [])
+
     def test_cli_end_to_end(self):
         self.write("a.txt", "cli\n")
         self.assertEqual(pawsnap.main(["add", "."]), 0)
