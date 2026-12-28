@@ -935,6 +935,84 @@ class PawSnapTest(unittest.TestCase):
                          "woof \U0001f43e zażółć")
         self.assertEqual(pawsnap.op_verify(self.repo), [])
 
+    def test_control_char_text_refuses_and_reports(self):
+        self.write("a.txt", "x\n")
+        snap = self.commit_all("base")
+        h = snap["files"]["a.txt"]
+        # hash-correct docs with terminal controls in message (ESC,
+        # CR), author (newline), origin (ESC) or a manifest path
+        # (ESC/newline): load refuses, verify reports, and no problem
+        # string itself emits the control bytes
+        for bad in ({"m": "x\x1b[31mred", "a": "t", "t": 1,
+                     "f": snap["files"]},
+                    {"m": "x\rforged", "a": "t", "t": 1,
+                     "f": snap["files"]},
+                    {"m": "x", "a": "t\nforged", "t": 1,
+                     "f": snap["files"]},
+                    {"m": "x", "a": "t", "t": 1, "f": snap["files"],
+                     "o": ["0" * 40, "repo\x1b"]},
+                    {"m": "x", "a": "t", "t": 1,
+                     "f": {"a\x1b.txt": h}},
+                    {"m": "x", "a": "t", "t": 1,
+                     "f": {"a\n.txt": h}}):
+            sid = pawsnap.sha256_hex(pawsnap.canonical(bad))
+            pawsnap.write_json(
+                self.root / ".pawsnap/snapshots" / f"{sid}.json", bad)
+            with self.assertRaises(PawError, msg=repr(bad)):
+                self.repo.load_snapshot(sid)
+            probs = pawsnap.op_verify(self.repo)
+            self.assertIn(f"!snap:{sid[:8]}", probs, repr(bad))
+            self.assertFalse(any("\x1b" in x or "\r" in x
+                                 for x in probs), repr(probs))
+            (self.root / ".pawsnap/snapshots" / f"{sid}.json").unlink()
+        # multiline message body (migrated git history) still passes
+        doc = {"m": "subject\n\nbody\ttext", "a": "t", "t": 1,
+               "f": snap["files"]}
+        sid = pawsnap.sha256_hex(pawsnap.canonical(doc))
+        pawsnap.write_json(
+            self.root / ".pawsnap/snapshots" / f"{sid}.json", doc)
+        self.assertEqual(self.repo.load_snapshot(sid)["message"],
+                         "subject\n\nbody\ttext")
+        self.assertEqual(pawsnap.op_verify(self.repo), [])
+        (self.root / ".pawsnap/snapshots" / f"{sid}.json").unlink()
+        # commit never mints one; tip does not move
+        self.write("a.txt", "y\n")
+        pawsnap.op_add(self.repo, ["."])
+        for msg, author in (("bad\x1b[2J", "t"), ("ok", "t\nforged")):
+            with self.assertRaises(PawError):
+                pawsnap.op_commit(self.repo, msg, author)
+        self.assertEqual(self.repo.head_snapshot_id(), snap["id"])
+        # crafted basket path with ESC: verify reports it escaped,
+        # commit refuses, neither emits the raw byte
+        self.repo.set_basket({"a\x1b.txt": h})
+        probs = pawsnap.op_verify(self.repo)
+        self.assertTrue(any(x.startswith("!basket-path:")
+                            for x in probs), repr(probs))
+        self.assertFalse(any("\x1b" in x for x in probs), repr(probs))
+        with self.assertRaises(PawError) as ctx:
+            pawsnap.op_commit(self.repo, "x", "t")
+        self.assertNotIn("\x1b", str(ctx.exception))
+        self.repo.set_basket(dict(snap["files"]))
+        # a worktree name with ESC/newline refuses status and add
+        # instead of forging protocol lines; explicit add too
+        for name in ("evil\x1b.txt", "evil\n.txt"):
+            (self.root / name).write_text("x\n")
+            with self.assertRaises(PawError, msg=repr(name)):
+                pawsnap.status(self.repo)
+            with self.assertRaises(PawError, msg=repr(name)) as ctx:
+                pawsnap.op_add(self.repo, [name])
+            self.assertNotIn("\x1b", str(ctx.exception))
+            (self.root / name).unlink()
+        # den owner with ESC refuses on find and reports in verify
+        marker = self.root / ".pawsnap/den.json"
+        raw = marker.read_text()
+        marker.write_text('{"f":2,"o":"cwel\\u001b"}')
+        with self.assertRaises(PawError):
+            Repo.find(self.root)
+        self.assertIn("!den", pawsnap.op_verify(self.repo))
+        marker.write_text(raw)
+        self.assertEqual(pawsnap.op_verify(self.repo), [])
+
     def test_cli_end_to_end(self):
         self.write("a.txt", "cli\n")
         self.assertEqual(pawsnap.main(["add", "."]), 0)

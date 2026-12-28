@@ -78,14 +78,16 @@ def expand(doc: dict, sid: str) -> dict:
 
 def safe_rel(rel: str) -> bool:
     """Manifest path must stay inside the worktree, out of den/.git.
-    NUL/lone surrogates and >255-byte components can never be real
+    Control chars (newline/ESC forge lines in the line protocol),
+    lone surrogates and >255-byte components can never be real
     files here; a crafted one must refuse, not crash checkout. The
     whole path is capped too: many legal components can still add up
     past PATH_MAX (4096 with the root prefix and NUL), and such a
     manifest verified clean, loaded, then crashed checkout midway
     with OSError instead of refusing in preflight."""
     if not rel or "\\" in rel or rel.startswith("/") \
-            or any(ord(c) == 0 or 0xD800 <= ord(c) <= 0xDFFF
+            or any(ord(c) < 32 or 127 <= ord(c) < 160
+                   or 0xD800 <= ord(c) <= 0xDFFF
                    for c in rel) \
             or len(rel.encode()) > 4094:
         return False
@@ -112,6 +114,24 @@ def clean_str(s) -> bool:
     with UnicodeEncodeError instead of refusing on load."""
     return isinstance(s, str) \
         and not any(0xD800 <= ord(c) <= 0xDFFF for c in s)
+
+
+def no_ctrl(s, allow: str = "") -> bool:
+    """clean_str plus no terminal controls: ESC/CR/BEL in a message,
+    author, origin or den owner would drive the reader's terminal
+    or forge log lines, so a hash-correct doc carrying one must
+    refuse like a surrogate. Message bodies may keep newline/tab
+    (migrated git history has them); names may not."""
+    return clean_str(s) and not any(
+        (ord(c) < 32 and c not in allow) or 127 <= ord(c) < 160
+        for c in s)
+
+
+def disp(s) -> str:
+    """Echo a crafted name in an error/problem without emitting the
+    control or surrogate bytes that made it crafted."""
+    s = str(s)
+    return s if no_ctrl(s) else ascii(s)
 
 
 def safe_hash(h) -> bool:
@@ -144,9 +164,9 @@ def snap_doc_ok(doc, sid: str | None = None) -> bool:
     t = doc.get("t")
     origin_ok = all(
         (isinstance(v, list) and len(v) == 2
-         and all(clean_str(x) for x in v))
+         and all(no_ctrl(x) for x in v))
         or (isinstance(v, dict)
-            and all(clean_str(x) for x in v.values()))
+            and all(no_ctrl(x) for x in v.values()))
         for k in ("o", "origin") if k in doc for v in (doc[k],))
     # core fields must be present (v2 m/a/t/f or v1 long form): a
     # hash-correct {} or partial doc is crafted, not a snapshot.
@@ -165,9 +185,10 @@ def snap_doc_ok(doc, sid: str | None = None) -> bool:
         and len(set(parents)) == len(parents) \
         and (branch is None
              or (isinstance(branch, str) and safe_branch(branch))) \
-        and all(clean_str(doc.get(k, ""))
-                for k in ("m", "message", "a", "author", "b", "branch",
-                          "time")) \
+        and all(no_ctrl(doc.get(k, ""), "\n\t")
+                for k in ("m", "message")) \
+        and all(no_ctrl(doc.get(k, ""))
+                for k in ("a", "author", "b", "branch", "time")) \
         and ("t" not in doc or (isinstance(t, int)
                                 and not isinstance(t, bool)
                                 and 0 <= t <= 253402300799)) \
@@ -268,7 +289,7 @@ class Repo:
         fmt = meta.get("f", meta.get("format")) if isinstance(meta, dict) else None
         if not isinstance(meta, dict) or isinstance(fmt, bool) \
                 or fmt not in (1, 2) \
-                or not all(clean_str(meta.get(k, ""))
+                or not all(no_ctrl(meta.get(k, ""))
                            for k in ("o", "owner")):
             raise PawError("!den")
 
@@ -310,12 +331,12 @@ class Repo:
     def current_branch(self) -> str:
         branch = read_text(self.den / "HEAD").strip()
         if not safe_branch(branch):
-            raise PawError(f"!branch:{branch}")
+            raise PawError(f"!branch:{disp(branch)}")
         return branch
 
     def set_head(self, branch: str) -> None:
         if not safe_branch(branch):
-            raise PawError(f"!branch:{branch}")
+            raise PawError(f"!branch:{disp(branch)}")
         write_text(self.den / "HEAD", branch + "\n")
 
     def branches(self) -> list[str]:
@@ -326,21 +347,21 @@ class Repo:
 
     def branch_tip(self, branch: str) -> str | None:
         if not safe_branch(branch):
-            raise PawError(f"!branch:{branch}")
+            raise PawError(f"!branch:{disp(branch)}")
         p = self.den / "branches" / branch
         if p.is_symlink():
-            raise PawError(f"!symlink:{branch}")
+            raise PawError(f"!symlink:{disp(branch)}")
         if not p.exists():
-            raise PawError(f"!no-branch:{branch}")
+            raise PawError(f"!no-branch:{disp(branch)}")
         tip = read_text(p).strip()
         # a crafted tip is a path in disguise (push reads snapshots/<tip>.json)
         if tip and not safe_hash(tip):
-            raise PawError(f"!snap:{branch}")
+            raise PawError(f"!snap:{disp(branch)}")
         return tip or None
 
     def set_branch_tip(self, branch: str, snapshot_id: str) -> None:
         if not safe_branch(branch):
-            raise PawError(f"!branch:{branch}")
+            raise PawError(f"!branch:{disp(branch)}")
         write_text(self.den / "branches" / branch, snapshot_id + "\n")
 
     def head_snapshot_id(self) -> str | None:
@@ -351,13 +372,13 @@ class Repo:
         # allow unambiguous prefixes, like a short pawprint; ids are hex
         if not snapshot_id or len(snapshot_id) > 64 \
                 or any(c not in "0123456789abcdef" for c in snapshot_id):
-            raise PawError(f"!no-snap:{snapshot_id}")
+            raise PawError(f"!no-snap:{disp(snapshot_id)}")
         matches = [p.stem for p in (self.den / "snapshots").glob("*.json")
                    if p.stem.startswith(snapshot_id)]
         if not matches:
-            raise PawError(f"!no-snap:{snapshot_id}")
+            raise PawError(f"!no-snap:{disp(snapshot_id)}")
         if len(matches) > 1:
-            raise PawError(f"!ambig:{snapshot_id}")
+            raise PawError(f"!ambig:{disp(snapshot_id)}")
         doc = read_json(self.den / "snapshots" / f"{matches[0]}.json", {})
         # the filename is the id, and the id is the hash of the doc:
         # a renamed or edited snapshot must refuse on every read path
@@ -485,8 +506,14 @@ class Repo:
                     # not stored; reading a FIFO would block forever
                     continue
                 rel = (Path(dirpath) / name).relative_to(self.root).as_posix()
-                if not self.is_ignored(rel, patterns):
-                    found.append(rel)
+                if self.is_ignored(rel, patterns):
+                    continue
+                if not no_ctrl(rel):
+                    # a name the line protocol cannot print without
+                    # forging lines or driving the terminal (ESC,
+                    # newline, non-UTF8 bytes) refuses, never lists
+                    raise PawError("!path:control")
+                found.append(rel)
         return sorted(found)
 
     def worktree_manifest(self) -> dict[str, str]:
@@ -514,30 +541,30 @@ def op_add(repo: Repo, paths: list[str]) -> list[str]:
                            or (repo.root / p).is_symlink())
             continue
         if (Path.cwd() / raw).is_symlink():
-            raise PawError(f"!symlink:{raw}")
+            raise PawError(f"!symlink:{disp(raw)}")
         if (Path.cwd() / raw).exists() \
                 and not (Path.cwd() / raw).is_file() \
                 and not (Path.cwd() / raw).is_dir():
-            raise PawError(f"!special:{raw}")
+            raise PawError(f"!special:{disp(raw)}")
         p = (Path.cwd() / raw).resolve()
         try:
             rel = p.relative_to(repo.root).as_posix()
         except ValueError:
-            raise PawError(f"!outside:{raw}")
+            raise PawError(f"!outside:{disp(raw)}")
         if p.is_dir():
             targets.extend(f for f in repo.worktree_files()
                            if f == rel or f.startswith(rel + "/"))
         elif p.is_file():
             if repo.is_ignored(rel, patterns):
-                raise PawError(f"!ignored:{rel}")
+                raise PawError(f"!ignored:{disp(rel)}")
             targets.append(rel)
         elif rel in basket:
             targets.append(rel)  # staging a deletion
         else:
-            raise PawError(f"!no-file:{raw}")
+            raise PawError(f"!no-file:{disp(raw)}")
     for rel in sorted(set(targets)):
         if not safe_rel(rel) or repo.link_parent(rel):
-            raise PawError(f"!path:{rel}")
+            raise PawError(f"!path:{disp(rel)}")
         full = repo.root / rel
         if full.is_file() and not full.is_symlink():
             h = repo.store_blob(full.read_bytes())
@@ -569,18 +596,19 @@ def status(repo: Repo) -> dict[str, list[str]]:
 
 def op_commit(repo: Repo, message: str, author: str) -> dict:
     # never mint a snapshot load would refuse: non-UTF8 argv bytes
-    # arrive as surrogates and would crash every later log print
-    if not clean_str(message) or not clean_str(author):
+    # arrive as surrogates and would crash every later log print,
+    # and ESC/CR would drive the reader's terminal from log
+    if not no_ctrl(message, "\n\t") or not no_ctrl(author):
         raise PawError("!text")
     basket = repo.basket()
     if not isinstance(basket, dict):
         raise PawError("!basket")
     conflicts = tree_conflicts(basket)
     if conflicts:
-        raise PawError(f"!path:{conflicts[0]}")
+        raise PawError(f"!path:{disp(conflicts[0])}")
     for rel, h in sorted(basket.items()):
         if not safe_rel(rel):
-            raise PawError(f"!path:{rel}")
+            raise PawError(f"!path:{disp(rel)}")
         if not safe_hash(h):
             raise PawError(f"!blob-hash:{str(h)[:8]}")
         # a crafted basket must not commit a ghost or corrupt blob
@@ -649,36 +677,36 @@ def op_checkout(repo: Repo, ref: str, force: bool = False) -> str:
         if not safe_rel(rel) \
                 or len((repo.root / rel).as_posix().encode()) >= 4096 \
                 or repo.link_parent(rel):
-            raise PawError(f"!path:{rel}")
+            raise PawError(f"!path:{disp(rel)}")
         # a directory sitting at a tracked/target file path (or a
         # non-directory blocking a parent component) must refuse in
         # preflight, not crash unlink/mkdir midway through checkout
         p = repo.root / rel
         if p.is_dir() and not p.is_symlink():
-            raise PawError(f"!path:{rel}")
+            raise PawError(f"!path:{disp(rel)}")
         cur = repo.root
         for part in rel.split("/")[:-1]:
             cur = cur / part
             if cur.exists() and not cur.is_dir():
-                raise PawError(f"!path:{rel}")
+                raise PawError(f"!path:{disp(rel)}")
     # a crafted basket holding both a file and a path under it must
     # refuse here, before removal unlinks a directory and crashes
     conflicts = tree_conflicts(current_tracked)
     if conflicts:
-        raise PawError(f"!path:{conflicts[0]}")
+        raise PawError(f"!path:{disp(conflicts[0])}")
     for h in sorted(set(target.values()), key=str):
         # existence is not enough: a corrupt blob must refuse here,
         # before any worktree file is removed or overwritten
         repo.read_blob(h)
     st = status(repo)
     if not force and (st["staged"] or st["unstaged"]):
-        raise PawError("!dirty:" + ",".join(st["staged"] + st["unstaged"]))
+        raise PawError("!dirty:" + ",".join(disp(x) for x in st["staged"] + st["unstaged"]))
     if not force:
         work = repo.worktree_manifest()
         clash = [rel for rel in st["untracked"]
                  if rel in target and work.get(rel) != target[rel]]
         if clash:
-            raise PawError("!dirty:" + ",".join(clash))
+            raise PawError("!dirty:" + ",".join(disp(x) for x in clash))
     # remove tracked files that the target snapshot does not have
     for rel in sorted(current_tracked - set(target)):
         p = repo.root / rel
@@ -724,33 +752,33 @@ def op_verify(repo: Repo) -> list[str]:
     if branches_dir.is_dir():
         for bp in sorted(branches_dir.iterdir()):
             if bp.is_symlink():
-                problems.append(f"!symlink:{bp.name}")
+                problems.append(f"!symlink:{disp(bp.name)}")
                 continue
             if not bp.is_file() or not safe_branch(bp.name):
-                problems.append(f"!branch:{bp.name}")
+                problems.append(f"!branch:{disp(bp.name)}")
                 continue
             tip = bp.read_text(encoding="utf-8", errors="replace").strip()
             if tip and not safe_hash(tip):
-                problems.append(f"!snap:{bp.name}")
+                problems.append(f"!snap:{disp(bp.name)}")
             elif tip and not (repo.den / "snapshots" / f"{tip}.json").is_file():
-                problems.append(f"!no-snap:{bp.name}:{tip[:8]}")
+                problems.append(f"!no-snap:{disp(bp.name)}:{tip[:8]}")
     try:
         basket = repo.basket()
     except PawError:
         problems.append("!basket")
         basket = {}
     for rel in tree_conflicts(basket):
-        problems.append(f"!basket-tree:{rel}")
+        problems.append(f"!basket-tree:{disp(rel)}")
     for rel, h in sorted(basket.items()):
         if not safe_rel(rel):
-            problems.append(f"!basket-path:{rel}")
+            problems.append(f"!basket-path:{disp(rel)}")
         if not safe_hash(h):
-            problems.append(f"!basket-hash:{rel}")
+            problems.append(f"!basket-hash:{disp(rel)}")
             continue
         blob = repo.den / "blobs" / h
         if blob.is_symlink() or not blob.is_file() \
                 or sha256_hex(blob.read_bytes()) != h:
-            problems.append(f"!basket-blob:{rel}")
+            problems.append(f"!basket-blob:{disp(rel)}")
     for snap_path in sorted((repo.den / "snapshots").glob("*.json")):
         if snap_path.is_symlink():
             problems.append(f"!symlink:{snap_path.stem[:8]}")
@@ -779,15 +807,15 @@ def op_verify(repo: Repo) -> list[str]:
                         f"!no-parent:{snap_path.stem[:8]}:{parent[:8]}")
         for rel, h in snap.get("f", snap.get("files", {})).items():
             if not safe_rel(rel):
-                problems.append(f"!path:{rel}")
+                problems.append(f"!path:{disp(rel)}")
             if not safe_hash(h):
-                problems.append(f"!blob-hash:{rel}")
+                problems.append(f"!blob-hash:{disp(rel)}")
                 continue
             blob = repo.den / "blobs" / h
             if blob.is_symlink() or not blob.is_file():
-                problems.append(f"!no-blob:{h[:8]}:{rel}")
+                problems.append(f"!no-blob:{h[:8]}:{disp(rel)}")
             elif sha256_hex(blob.read_bytes()) != h:
-                problems.append(f"!blob:{h[:8]}:{rel}")
+                problems.append(f"!blob:{h[:8]}:{disp(rel)}")
     return problems
 
 
@@ -887,8 +915,8 @@ def main(argv: list[str] | None = None) -> int:
             sys.stdout.write(out or ".\n")
         elif args.cmd == "branch":
             if args.name:
-                if not safe_branch(args.name): raise PawError(f"!branch:{args.name}")
-                if args.name in repo.branches(): raise PawError(f"!exists:{args.name}")
+                if not safe_branch(args.name): raise PawError(f"!branch:{disp(args.name)}")
+                if args.name in repo.branches(): raise PawError(f"!exists:{disp(args.name)}")
                 tip = repo.head_snapshot_id()
                 if tip: repo.load_snapshot(tip)
                 write_text(repo.den / "branches" / args.name, (tip + "\n") if tip else "")
