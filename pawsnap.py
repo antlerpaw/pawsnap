@@ -216,11 +216,11 @@ def _no_dup_keys(pairs):
 
 def read_json(path: Path, default):
     if path.is_symlink():
-        raise PawError(f"!symlink:{path.name}")
+        raise PawError(f"!symlink:{disp(path.name)}")
     if not path.exists():
         return default
     if not path.is_file():
-        raise PawError(f"!json:{path.name}")
+        raise PawError(f"!json:{disp(path.name)}")
     try:
         return json.loads(path.read_text(encoding="utf-8"),
                           object_pairs_hook=_no_dup_keys)
@@ -228,25 +228,25 @@ def read_json(path: Path, default):
         # RecursionError: a crafted deeply nested doc (den, basket or
         # snapshot) blows the JSON decoder stack; that is a bad doc
         # to refuse/report, not a crash escaping every read path.
-        raise PawError(f"!json:{path.name}")
+        raise PawError(f"!json:{disp(path.name)}")
 
 
 def write_text(path: Path, text: str) -> None:
     """Den metadata write: never write through a planted symlink."""
     if path.is_symlink() or path.parent.is_symlink():
-        raise PawError(f"!symlink:{path.name}")
+        raise PawError(f"!symlink:{disp(path.name)}")
     path.write_text(text, encoding="utf-8")
 
 
 def read_text(path: Path) -> str:
     if path.is_symlink() or path.parent.is_symlink():
-        raise PawError(f"!symlink:{path.name}")
+        raise PawError(f"!symlink:{disp(path.name)}")
     if not path.is_file():
-        raise PawError(f"!no-file:{path.name}")
+        raise PawError(f"!no-file:{disp(path.name)}")
     try:
         return path.read_text(encoding="utf-8")
     except (UnicodeDecodeError, OSError):
-        raise PawError(f"!text:{path.name}")
+        raise PawError(f"!text:{disp(path.name)}")
 
 
 def write_json(path: Path, obj) -> None:
@@ -255,7 +255,7 @@ def write_json(path: Path, obj) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(path.suffix + ".tmp")
     if tmp.is_symlink():
-        raise PawError(f"!symlink:{tmp.name}")
+        raise PawError(f"!symlink:{disp(tmp.name)}")
     tmp.write_text(json.dumps(obj,sort_keys=True,separators=(",",":"))+"\n",encoding="utf-8")
     tmp.replace(path)
 
@@ -412,11 +412,14 @@ class Repo:
         # (log/show/checkout/commit-parent/push), not only in verify.
         # Field types are checked too (snap_doc_ok), so a crafted doc
         # cannot crash history or smuggle a bad parent/blob/time/origin
-        # past the readers.
+        # past the readers. The filename itself is crafted input too:
+        # a stem carrying ESC/newline or non-UTF8 bytes (surrogateescape)
+        # must echo escaped in load/verify errors, never raw into the
+        # line protocol or crash the verify print.
         if not snap_doc_ok(doc, matches[0]) or not safe_hash(matches[0]) \
                 or sha256_hex(canonical(
                     {k: v for k, v in doc.items() if k != "id"})) != matches[0]:
-            raise PawError(f"!snap:{matches[0][:8]}")
+            raise PawError(f"!snap:{disp(matches[0][:8])}")
         return expand(doc, matches[0])
 
     def resolve(self, ref: str) -> str | None:
@@ -444,14 +447,14 @@ class Repo:
         if not p.exists() or sha256_hex(p.read_bytes()) != h:
             tmp = p.with_suffix(".tmp")
             if tmp.is_symlink():
-                raise PawError(f"!symlink:{tmp.name}")
+                raise PawError(f"!symlink:{disp(tmp.name)}")
             tmp.write_bytes(data)
             tmp.replace(p)
         return h
 
     def read_blob(self, h: str) -> bytes:
         if not safe_hash(h):
-            raise PawError(f"!blob-hash:{str(h)[:8]}")
+            raise PawError(f"!blob-hash:{disp(str(h)[:8])}")
         p = self.den / "blobs" / h
         if p.is_symlink() or not p.is_file():
             raise PawError(f"!no-blob:{h[:8]}")
@@ -658,7 +661,7 @@ def op_commit(repo: Repo, message: str, author: str) -> dict:
         if not safe_rel(rel):
             raise PawError(f"!path:{disp(rel)}")
         if not safe_hash(h):
-            raise PawError(f"!blob-hash:{str(h)[:8]}")
+            raise PawError(f"!blob-hash:{disp(str(h)[:8])}")
         # a crafted basket must not commit a ghost or corrupt blob
         # into history: every staged blob must exist and hash true
         repo.read_blob(h)
@@ -829,30 +832,30 @@ def op_verify(repo: Repo) -> list[str]:
             problems.append(f"!basket-blob:{disp(rel)}")
     for snap_path in sorted((repo.den / "snapshots").glob("*.json")):
         if snap_path.is_symlink():
-            problems.append(f"!symlink:{snap_path.stem[:8]}")
+            problems.append(f"!symlink:{disp(snap_path.stem[:8])}")
             continue
         try:
             snap = read_json(snap_path, {})
         except PawError:
-            problems.append(f"!json:{snap_path.stem[:8]}")
+            problems.append(f"!json:{disp(snap_path.stem[:8])}")
             continue
         if not isinstance(snap, dict) \
                 or not isinstance(snap.get("f", snap.get("files", {})), dict):
-            problems.append(f"!snap:{snap_path.stem[:8]}")
+            problems.append(f"!snap:{disp(snap_path.stem[:8])}")
             continue
         body = {k: v for k, v in snap.items() if k != "id"}
         if not safe_hash(snap_path.stem) \
                 or not snap_doc_ok(snap, snap_path.stem) \
                 or sha256_hex(canonical(body)) != snap_path.stem:
-            problems.append(f"!snap:{snap_path.stem[:8]}")
+            problems.append(f"!snap:{disp(snap_path.stem[:8])}")
         parents = snap.get("p", snap.get("parents", []))
         if isinstance(parents, list):
             for parent in parents:
                 if not safe_hash(parent):
-                    problems.append(f"!parent:{snap_path.stem[:8]}")
+                    problems.append(f"!parent:{disp(snap_path.stem[:8])}")
                 elif not (repo.den / "snapshots" / f"{parent}.json").is_file():
                     problems.append(
-                        f"!no-parent:{snap_path.stem[:8]}:{parent[:8]}")
+                        f"!no-parent:{disp(snap_path.stem[:8])}:{parent[:8]}")
         for rel, h in snap.get("f", snap.get("files", {})).items():
             if not safe_rel(rel):
                 problems.append(f"!path:{disp(rel)}")

@@ -1113,6 +1113,41 @@ class PawSnapTest(unittest.TestCase):
         (den / "branches/link").unlink()
         self.assertEqual(pawsnap.op_verify(self.repo), [])
 
+    def test_crafted_snapshot_filename_never_echoes_raw(self):
+        # snapshot filenames are crafted input: ESC/newline stems
+        # forged protocol lines and a non-UTF8 stem (surrogateescape)
+        # could crash the verify print, all echoed raw from load
+        # and verify errors while every other name went via disp()
+        self.write("a.txt", "x\n"); snap = self.commit_all("one")
+        den = self.root / ".pawsnap/snapshots"
+        (den / "abc\x1b[31mevil.json").write_text("{}")
+        (den / "evil\nname.json").write_text("{}")
+        (den / "def\x1b[31mlink.json").symlink_to(
+            den / f"{snap['id']}.json")
+        fd = os.open(os.fsencode(den) + b"/\xffbad.json",
+                     os.O_CREAT | os.O_WRONLY)
+        os.close(fd)
+        for prefix in ("abc", "def"):
+            with self.assertRaises(PawError) as cm:
+                self.repo.load_snapshot(prefix)
+            self.assertNotIn("\x1b", str(cm.exception))
+            self.assertIn("\\x1b", str(cm.exception))
+        probs = pawsnap.op_verify(self.repo)
+        self.assertEqual(len(probs), 4, repr(probs))
+        self.assertFalse(any("\x1b" in x or "\n" in x
+                             or any(0xD800 <= ord(c) <= 0xDFFF
+                                    for c in x) for x in probs),
+                         repr(probs))
+        # real snapshot still loads and, once crafted entries are
+        # gone, the den verifies clean again
+        self.assertEqual(self.repo.load_snapshot(snap["id"])["message"],
+                         "one")
+        for name in ("abc\x1b[31mevil.json", "evil\nname.json",
+                     "def\x1b[31mlink.json"):
+            (den / name).unlink()
+        os.unlink(os.fsencode(den) + b"/\xffbad.json")
+        self.assertEqual(pawsnap.op_verify(self.repo), [])
+
     def test_cli_end_to_end(self):
         self.write("a.txt", "cli\n")
         self.assertEqual(pawsnap.main(["add", "."]), 0)
