@@ -165,6 +165,19 @@ def safe_branch(name: str) -> bool:
         and name[0].isalnum()
 
 
+def _no_dup_keys(pairs):
+    """json object_pairs_hook: duplicate keys are last-wins in plain
+    json.loads, so a crafted doc could hide a first message, manifest
+    entry, basket entry or den format that no reader ever sees while
+    the parsed doc still hash-matches and verifies clean."""
+    out = {}
+    for k, v in pairs:
+        if k in out:
+            raise ValueError(f"dup:{k}")
+        out[k] = v
+    return out
+
+
 def read_json(path: Path, default):
     if path.is_symlink():
         raise PawError(f"!symlink:{path.name}")
@@ -173,7 +186,8 @@ def read_json(path: Path, default):
     if not path.is_file():
         raise PawError(f"!json:{path.name}")
     try:
-        return json.loads(path.read_text(encoding="utf-8"))
+        return json.loads(path.read_text(encoding="utf-8"),
+                          object_pairs_hook=_no_dup_keys)
     except (ValueError, UnicodeDecodeError, OSError):
         raise PawError(f"!json:{path.name}")
 

@@ -13,3 +13,4 @@ Den entry type/encoding validated: non-UTF8 HEAD/branch/.pawignore, directory ba
 Snapshot core/manifest validated on load+verify: hash-correct {} or partial doc, traversal/den manifest path, non-hash blob id, duplicate/unhashable parents and crafted branch refuse, never crash or verify clean.
 Manifest tree shape validated on load+verify+commit+checkout: file-also-directory paths (a plus a/b), NUL/surrogate/oversize components refuse and report in verify, never crash or verify clean.
 Snapshot form purity validated on load+verify: mixed v1/v2 aliases (f+files, p+parents), unknown keys and a wrong stored inner id refuse and report in verify, never silently ignored or verify clean; pure v1 (own id) and pure v2 still pass.
+Duplicate JSON keys in snapshot/basket/den.json refuse on load and report in verify: a hidden first message, manifest entry, staged hash or format never silently last-wins or verifies clean.

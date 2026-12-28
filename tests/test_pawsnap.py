@@ -688,6 +688,46 @@ class PawSnapTest(unittest.TestCase):
         self.assertEqual(self.repo.load_snapshot(sid)["message"], "x")
         self.assertEqual(pawsnap.op_verify(self.repo), [])
 
+    def test_duplicate_json_keys_refuse_and_report(self):
+        self.write("a.txt", "x\n")
+        snap = self.commit_all("v1")
+        blob = snap["files"]["a.txt"]
+        den = self.root / ".pawsnap"
+        # snapshot whose raw text hides a first message/manifest entry
+        # behind a duplicate key: parsed doc hash-matches its filename,
+        # so plain json.loads would load it and verify clean
+        doc = {"m": "real", "a": "y", "t": 1, "f": {"a.txt": blob}}
+        sid = pawsnap.sha256_hex(pawsnap.canonical(doc))
+        for raw in ('{"a":"y","f":{"a.txt":"%s"},"m":"HIDDEN",'
+                    '"m":"real","t":1}' % blob,
+                    '{"a":"y","f":{"a.txt":"%s","a.txt":"%s"},'
+                    '"m":"real","t":1}' % ("0" * 64, blob)):
+            (den / "snapshots" / f"{sid}.json").write_text(raw)
+            with self.assertRaises(PawError, msg=raw):
+                self.repo.load_snapshot(sid)
+            self.assertIn(f"!json:{sid[:8]}",
+                          pawsnap.op_verify(self.repo), raw)
+        (den / "snapshots" / f"{sid}.json").unlink()
+        # basket hiding a first staged hash behind a duplicate key
+        basket = den / "basket.json"; raw_basket = basket.read_text()
+        basket.write_text('{"a.txt":"%s","a.txt":"%s"}'
+                          % ("0" * 64, blob))
+        with self.assertRaises(PawError):
+            self.repo.basket()
+        self.assertIn("!basket", pawsnap.op_verify(self.repo))
+        basket.write_text(raw_basket)
+        # den marker hiding a future format behind a duplicate key
+        marker = den / "den.json"; raw_marker = marker.read_text()
+        marker.write_text('{"f":99,"f":2}')
+        with self.assertRaises(PawError):
+            Repo.find(self.root)
+        self.assertTrue(pawsnap.op_verify(self.repo))
+        marker.write_text(raw_marker)
+        # legit docs still load and verify clean
+        self.assertEqual(self.repo.load_snapshot(snap["id"])["message"],
+                         "v1")
+        self.assertEqual(pawsnap.op_verify(self.repo), [])
+
     def test_cli_end_to_end(self):
         self.write("a.txt", "cli\n")
         self.assertEqual(pawsnap.main(["add", "."]), 0)
