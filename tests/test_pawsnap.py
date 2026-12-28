@@ -787,6 +787,41 @@ class PawSnapTest(unittest.TestCase):
         self.assertEqual(pawsnap.op_checkout(self.repo, "main",
                                              force=True), "@main")
 
+    def test_deeply_nested_json_refuses_and_reports(self):
+        self.write("a.txt", "x\n")
+        snap = self.commit_all("base")
+        den = self.root / ".pawsnap"
+        deep = "[" * 20000 + "]" * 20000
+        # nested basket: status/commit refuse PawError, verify reports,
+        # never a RecursionError traceback out of the JSON decoder
+        basket = den / "basket.json"; raw_basket = basket.read_text()
+        basket.write_text(deep)
+        with self.assertRaises(PawError):
+            pawsnap.status(self.repo)
+        with self.assertRaises(PawError):
+            pawsnap.op_commit(self.repo, "x", "tester")
+        self.assertIn("!basket", pawsnap.op_verify(self.repo))
+        basket.write_text(raw_basket)
+        # nested den marker: find refuses, verify reports
+        marker = den / "den.json"; raw_marker = marker.read_text()
+        marker.write_text(deep)
+        with self.assertRaises(PawError):
+            Repo.find(self.root)
+        self.assertTrue(pawsnap.op_verify(self.repo))
+        marker.write_text(raw_marker)
+        # nested snapshot doc squatting on a hash name: load refuses,
+        # verify reports, real history untouched
+        fake = "0" * 64
+        (den / "snapshots" / f"{fake}.json").write_text(deep)
+        with self.assertRaises(PawError):
+            self.repo.load_snapshot(fake)
+        self.assertTrue(any(p.startswith("!json:")
+                            for p in pawsnap.op_verify(self.repo)))
+        (den / "snapshots" / f"{fake}.json").unlink()
+        self.assertEqual(self.repo.load_snapshot(snap["id"])["id"],
+                         snap["id"])
+        self.assertEqual(pawsnap.op_verify(self.repo), [])
+
     def test_cli_end_to_end(self):
         self.write("a.txt", "cli\n")
         self.assertEqual(pawsnap.main(["add", "."]), 0)

@@ -193,7 +193,10 @@ def read_json(path: Path, default):
     try:
         return json.loads(path.read_text(encoding="utf-8"),
                           object_pairs_hook=_no_dup_keys)
-    except (ValueError, UnicodeDecodeError, OSError):
+    except (ValueError, UnicodeDecodeError, OSError, RecursionError):
+        # RecursionError: a crafted deeply nested doc (den, basket or
+        # snapshot) blows the JSON decoder stack; that is a bad doc
+        # to refuse/report, not a crash escaping every read path.
         raise PawError(f"!json:{path.name}")
 
 
