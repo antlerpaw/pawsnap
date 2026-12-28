@@ -850,6 +850,45 @@ class PawSnapTest(unittest.TestCase):
         self.assertEqual(self.repo.basket(), snap["files"])
         self.assertEqual(pawsnap.op_verify(self.repo), [])
 
+    def test_special_files_never_block_or_crash(self):
+        if not hasattr(os, "mkfifo"):
+            self.skipTest("no mkfifo")
+        self.write("a.txt", "x\n")
+        snap = self.commit_all("base")
+        # untracked FIFO: status/add-all/diff skip it like a symlink
+        # instead of blocking forever reading it; explicit add refuses
+        os.mkfifo(self.root / "pipe")
+        self.assertEqual(pawsnap.status(self.repo),
+                         {"staged": [], "unstaged": [], "untracked": []})
+        self.assertEqual(pawsnap.op_add(self.repo, ["."]), [])
+        with self.assertRaises(PawError):
+            pawsnap.op_add(self.repo, ["pipe"])
+        # checkout onto an untracked FIFO replaces it, never writes
+        # through it (which would block) and leaves a regular file
+        (self.root / "a.txt").unlink()
+        os.mkfifo(self.root / "a.txt")
+        self.assertEqual(pawsnap.op_checkout(self.repo, "main",
+                                             force=True), "@main")
+        self.assertTrue((self.root / "a.txt").is_file())
+        self.assertEqual((self.root / "a.txt").read_text(), "x\n")
+        # tracked file replaced by a FIFO stages as a deletion on
+        # add-all, exactly like a symlink replacement
+        (self.root / "a.txt").unlink()
+        os.mkfifo(self.root / "a.txt")
+        self.assertEqual(pawsnap.status(self.repo)["unstaged"], ["a.txt"])
+        self.assertEqual(pawsnap.op_add(self.repo, ["."]), ["-a.txt"])
+        self.assertEqual(self.repo.basket(), {})
+        # a directory at a tracked file path refuses checkout in
+        # preflight instead of crashing unlink/mkdir midway
+        (self.root / "a.txt").unlink()
+        (self.root / "a.txt").mkdir()
+        (self.root / "a.txt" / "keep").write_text("keep\n")
+        with self.assertRaises(PawError):
+            pawsnap.op_checkout(self.repo, snap["id"], force=True)
+        self.assertEqual((self.root / "a.txt" / "keep").read_text(),
+                         "keep\n")
+        self.assertEqual(pawsnap.op_verify(self.repo), [])
+
     def test_cli_end_to_end(self):
         self.write("a.txt", "cli\n")
         self.assertEqual(pawsnap.main(["add", "."]), 0)

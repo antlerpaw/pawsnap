@@ -469,8 +469,11 @@ class Repo:
             dirnames[:] = [d for d in dirnames if d not in ALWAYS_SKIP
                            and not (Path(dirpath) / d).is_symlink()]
             for name in filenames:
-                if (Path(dirpath) / name).is_symlink():
-                    continue  # links are not stored; never read through one
+                if (Path(dirpath) / name).is_symlink() \
+                        or not (Path(dirpath) / name).is_file():
+                    # links and special files (FIFO/socket/device) are
+                    # not stored; reading a FIFO would block forever
+                    continue
                 rel = (Path(dirpath) / name).relative_to(self.root).as_posix()
                 if not self.is_ignored(rel, patterns):
                     found.append(rel)
@@ -494,13 +497,18 @@ def op_add(repo: Repo, paths: list[str]) -> list[str]:
         if raw in (".", "./"):
             targets.extend(repo.worktree_files())
             # deletions of tracked files are staged too, and a tracked
-            # file replaced by a symlink counts as deleted
+            # file replaced by a symlink or special file (FIFO etc.)
+            # counts as deleted, never read (a FIFO read blocks)
             targets.extend(p for p in basket
-                           if not (repo.root / p).exists()
+                           if not (repo.root / p).is_file()
                            or (repo.root / p).is_symlink())
             continue
         if (Path.cwd() / raw).is_symlink():
             raise PawError(f"!symlink:{raw}")
+        if (Path.cwd() / raw).exists() \
+                and not (Path.cwd() / raw).is_file() \
+                and not (Path.cwd() / raw).is_dir():
+            raise PawError(f"!special:{raw}")
         p = (Path.cwd() / raw).resolve()
         try:
             rel = p.relative_to(repo.root).as_posix()
@@ -521,7 +529,7 @@ def op_add(repo: Repo, paths: list[str]) -> list[str]:
         if not safe_rel(rel) or repo.link_parent(rel):
             raise PawError(f"!path:{rel}")
         full = repo.root / rel
-        if full.exists() and not full.is_symlink():
+        if full.is_file() and not full.is_symlink():
             h = repo.store_blob(full.read_bytes())
             if basket.get(rel) != h:
                 basket[rel] = h
@@ -628,6 +636,17 @@ def op_checkout(repo: Repo, ref: str, force: bool = False) -> str:
                 or len((repo.root / rel).as_posix().encode()) >= 4096 \
                 or repo.link_parent(rel):
             raise PawError(f"!path:{rel}")
+        # a directory sitting at a tracked/target file path (or a
+        # non-directory blocking a parent component) must refuse in
+        # preflight, not crash unlink/mkdir midway through checkout
+        p = repo.root / rel
+        if p.is_dir() and not p.is_symlink():
+            raise PawError(f"!path:{rel}")
+        cur = repo.root
+        for part in rel.split("/")[:-1]:
+            cur = cur / part
+            if cur.exists() and not cur.is_dir():
+                raise PawError(f"!path:{rel}")
     # a crafted basket holding both a file and a path under it must
     # refuse here, before removal unlinks a directory and crashes
     conflicts = tree_conflicts(current_tracked)
@@ -654,8 +673,10 @@ def op_checkout(repo: Repo, ref: str, force: bool = False) -> str:
     for rel, h in sorted(target.items()):
         p = repo.root / rel
         p.parent.mkdir(parents=True, exist_ok=True)
-        if p.is_symlink():
-            p.unlink()  # replace the link itself, never write through it
+        if p.is_symlink() or (p.exists() and not p.is_file()):
+            # replace the link/special file itself: writing through a
+            # symlink escapes, writing to a FIFO blocks forever
+            p.unlink()
         p.write_bytes(repo.read_blob(h))
     repo.set_basket(dict(target))
     if is_branch:
