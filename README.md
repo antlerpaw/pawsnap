@@ -10,3 +10,4 @@ Snapshot id must hash-match its doc on every read (log/show/checkout/branch/push
 den.json marker validated on find/verify: crafted, future-format, symlink or non-file marker refuses (v1 {"format":1} and hub {"f":2,"o":owner} still open).
 Snapshot t/o fields validated on load+verify: huge/bool/string time and short/typed origin refuse, never crash or verify clean; verify reports blob-dir and missing HEAD.
 Den entry type/encoding validated: non-UTF8 HEAD/branch/.pawignore, directory basket/snapshot and file-as-branches refuse on read and report in verify, never crash.\n
+Snapshot core/manifest validated on load+verify: hash-correct {} or partial doc, traversal/den manifest path, non-hash blob id, duplicate/unhashable parents and crafted branch refuse, never crash or verify clean.

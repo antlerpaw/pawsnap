@@ -585,6 +585,35 @@ class PawSnapTest(unittest.TestCase):
         self.assertEqual(pawsnap.op_verify(self.repo), [])
         self.assertEqual(self.repo.load_snapshot(snap["id"])["message"], "v1")
 
+    def test_snapshot_core_manifest_integrity(self):
+        self.write("a.txt", "v1\n")
+        snap = self.commit_all("v1")
+        blob = snap["files"]["a.txt"]
+        den = self.root / ".pawsnap"
+        def plant(doc):
+            sid = pawsnap.sha256_hex(pawsnap.canonical(doc))
+            pawsnap.write_json(den / "snapshots" / f"{sid}.json", doc)
+            return sid
+        base = {"m": "x", "a": "y", "t": 1, "f": {"a.txt": blob}}
+        crafted = [{}, {"m": "x", "f": {}},
+                   {**base, "f": {"../evil": blob}},
+                   {**base, "f": {".pawsnap/HEAD": blob}},
+                   {**base, "f": {"a.txt": "../blobs/x"}},
+                   {**base, "p": [snap["id"], snap["id"]]},
+                   {**base, "p": [[snap["id"]]]},
+                   {**base, "b": "../evil"}, {**base, "b": 7}]
+        for doc in crafted:
+            sid = plant(doc)
+            with self.assertRaises(PawError):
+                self.repo.load_snapshot(sid)
+            self.assertIn(f"!snap:{sid[:8]}", pawsnap.op_verify(self.repo))
+            (den / "snapshots" / f"{sid}.json").unlink()
+        # legit v2 root (no p/b) and v1 long form still load + verify
+        ok = plant(base)
+        self.assertEqual(self.repo.load_snapshot(ok)["message"], "x")
+        (den / "snapshots" / f"{ok}.json").unlink()
+        self.assertEqual(pawsnap.op_verify(self.repo), [])
+
     def test_cli_end_to_end(self):
         self.write("a.txt", "cli\n")
         self.assertEqual(pawsnap.main(["add", "."]), 0)

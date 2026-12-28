@@ -106,10 +106,22 @@ def snap_doc_ok(doc) -> bool:
         or (isinstance(v, dict)
             and all(isinstance(x, str) for x in v.values()))
         for k in ("o", "origin") if k in doc for v in (doc[k],))
-    return isinstance(files, dict) \
-        and all(isinstance(h, str) for h in files.values()) \
+    # core fields must be present (v2 m/a/t/f or v1 long form): a
+    # hash-correct {} or partial doc is crafted, not a snapshot.
+    # Manifest entries must be safe paths to bare blob hashes and
+    # parents unique, so load refuses what verify would only report.
+    core = all(k in doc for k in ("m", "a", "t", "f")) \
+        or all(k in doc for k in ("message", "author", "time", "files"))
+    branch = doc.get("b", doc.get("branch"))
+    return core \
+        and isinstance(files, dict) \
+        and all(safe_rel(rel) and safe_hash(h)
+                for rel, h in files.items()) \
         and isinstance(parents, list) \
         and all(safe_hash(p) for p in parents) \
+        and len(set(parents)) == len(parents) \
+        and (branch is None
+             or (isinstance(branch, str) and safe_branch(branch))) \
         and all(isinstance(doc.get(k, ""), str)
                 for k in ("m", "message", "a", "author", "b", "branch",
                           "time")) \
