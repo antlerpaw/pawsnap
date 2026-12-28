@@ -1396,6 +1396,45 @@ class PawSnapTest(unittest.TestCase):
             (snaps / ("1" * 64)).unlink()
         self.assertEqual(pawsnap.op_verify(self.repo), [])
 
+    def test_den_root_inventory_integrity(self):
+        # only the known den entries were checked: a stray file,
+        # FIFO, directory, link or ESC/non-UTF8 name beside
+        # den.json/HEAD/basket.json verified clean, though no op
+        # can create one. A regular stray .tmp stays clean, like
+        # in the snapshot and blob stores.
+        self.write("a.txt", "x\n"); self.commit_all("one")
+        den = self.root / ".pawsnap"
+        (den / "stray.tmp").write_text("leftover")
+        self.assertEqual(pawsnap.op_verify(self.repo), [])
+        (den / "evil.txt").write_text("x")
+        (den / "evil\x1b[31m").write_text("x")
+        fd = os.open(os.fsencode(den) + b"/\xffbad",
+                     os.O_CREAT | os.O_WRONLY)
+        os.close(fd)
+        if hasattr(os, "mkfifo"):
+            os.mkfifo(den / "pipe")
+        (den / "subdir").mkdir()
+        (den / "link").symlink_to(self.root / "a.txt")
+        probs = pawsnap.op_verify(self.repo)
+        for want in ("!den:evil.txt", "!den:subdir", "!den:link"):
+            self.assertIn(want, probs)
+        if hasattr(os, "mkfifo"):
+            self.assertIn("!den:pipe", probs)
+        self.assertTrue(any(x.startswith("!den:") and "\\x1b" in x
+                            for x in probs), repr(probs))
+        self.assertFalse(any("\x1b" in x or "\n" in x
+                             or any(0xD800 <= ord(c) <= 0xDFFF
+                                    for c in x) for x in probs),
+                         repr(probs))
+        for name in ("evil.txt", "evil\x1b[31m", "subdir", "link"):
+            p = den / name
+            p.rmdir() if p.is_dir() and not p.is_symlink() \
+                else p.unlink()
+        os.unlink(os.fsencode(den) + b"/\xffbad")
+        if hasattr(os, "mkfifo"):
+            (den / "pipe").unlink()
+        self.assertEqual(pawsnap.op_verify(self.repo), [])
+
     def test_markerless_den_never_falls_through_to_ancestor(self):
         # a .pawsnap entry with no den.json behind it (empty or
         # half-made den dir, file/FIFO squatter, dangling or empty

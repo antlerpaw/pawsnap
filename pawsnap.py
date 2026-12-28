@@ -974,6 +974,19 @@ def op_verify(repo: Repo) -> list[str]:
                     or not safe_hash(bp.name) \
                     or file_sha256(bp) != bp.name:
                 problems.append(f"!blob:{disp(bp.name[:8])}")
+    # the den root itself is den state too: only the known entries
+    # were checked, so a stray file, FIFO, directory, link or
+    # ESC/non-UTF8 name beside den.json/HEAD/basket.json verified
+    # clean, though no op can create one. Known entries report
+    # above, a regular stray .tmp stays clean (non-file temps
+    # reported above), as in the snapshot and blob stores.
+    if repo.den.is_dir() and not repo.den.is_symlink():
+        known = {"den.json", "HEAD", "basket.json",
+                 "branches", "snapshots", "blobs"}
+        for dp in sorted(repo.den.iterdir(), key=lambda p: p.name):
+            if dp.name in known or dp.name.endswith(".tmp"):
+                continue
+            problems.append(f"!den:{disp(dp.name)}")
     return problems
 
 
