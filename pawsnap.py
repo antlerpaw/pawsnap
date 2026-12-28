@@ -350,10 +350,26 @@ class Repo:
     @classmethod
     def init(cls, target: Path) -> "Repo":
         root = target.resolve()
-        root.mkdir(parents=True, exist_ok=True)
+        # the directory skeleton is crafted input too: a file/FIFO
+        # squatting on the target, the den itself or a den subdir
+        # crashed init with FileExistsError/NotADirectoryError
+        # instead of refusing, unlike every other squatter. Refuse
+        # in preflight, before a partial den blocks the retry.
+        if root.exists() and not root.is_dir():
+            raise PawError(f"!init:{disp(root.name)}")
+        try:
+            root.mkdir(parents=True, exist_ok=True)
+        except OSError:
+            raise PawError(f"!init:{disp(root.name)}")
         repo = cls(root)
         if (repo.den / "den.json").exists():
             raise PawError("!exists")
+        if repo.den.exists() and not repo.den.is_dir():
+            raise PawError(f"!den-dir:{DEN}")
+        for sub in ("branches", "snapshots", "blobs"):
+            p = repo.den / sub
+            if p.exists() and not p.is_dir():
+                raise PawError(f"!den-dir:{sub}")
         # preflight: a planted link or FIFO/directory squatter
         # anywhere in a half-made den must refuse before anything
         # is written through it or blocks on it, and before a
@@ -820,7 +836,9 @@ def op_verify(repo: Repo) -> list[str]:
     except PawError as exc:
         problems.append(str(exc))
     for sub in ("branches", "snapshots", "blobs"):
-        if not (repo.den / sub).is_dir():
+        # HEAD check above may already report branches; once is enough
+        if not (repo.den / sub).is_dir() \
+                and f"!den-dir:{sub}" not in problems:
             problems.append(f"!den-dir:{sub}")
     # atomic-write temps are den state too: a FIFO/directory/link
     # squatting on *.tmp verified clean, then blocked or crashed

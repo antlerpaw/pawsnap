@@ -1223,6 +1223,45 @@ class PawSnapTest(unittest.TestCase):
         pawsnap.op_commit(self.repo, "two", "tester")
         self.assertEqual(pawsnap.op_verify(self.repo), [])
 
+    def test_init_den_structure_squatter_refuses_not_crashes(self):
+        # file/FIFO squatting on the init target, the den itself or
+        # a den subdir crashed init with FileExists/NotADirectory
+        # instead of refusing; preflight must refuse before writing
+        # a partial den, so removing the squatter lets retry init
+        cases = []
+        target_file = self.root / "afile"; target_file.write_text("x")
+        cases.append(target_file)
+        cases.append(target_file / "sub")  # under a file
+        den_file = self.root / "denfile"; den_file.mkdir()
+        (den_file / ".pawsnap").write_text("x"); cases.append(den_file)
+        for sub in ("branches", "snapshots", "blobs"):
+            d = self.root / f"sub-{sub}"
+            (d / ".pawsnap").mkdir(parents=True)
+            (d / ".pawsnap" / sub).write_text("x"); cases.append(d)
+        if hasattr(os, "mkfifo"):
+            d = self.root / "sub-fifo"
+            (d / ".pawsnap").mkdir(parents=True)
+            os.mkfifo(d / ".pawsnap" / "blobs"); cases.append(d)
+            d = self.root / "den-fifo"; d.mkdir()
+            os.mkfifo(d / ".pawsnap"); cases.append(d)
+        for case in cases:
+            with self.assertRaises(PawError, msg=str(case)):
+                Repo.init(case)
+            self.assertFalse((case / ".pawsnap" / "den.json").exists(),
+                             str(case))
+        # squatter removed: retry inits and verifies clean
+        (self.root / "sub-blobs" / ".pawsnap" / "blobs").unlink()
+        repo = Repo.init(self.root / "sub-blobs")
+        self.assertEqual(pawsnap.op_verify(repo), [])
+        # existing den with branches replaced by a file reports the
+        # den-dir problem once, not twice
+        self.write("a.txt", "x\n"); self.commit_all("one")
+        import shutil
+        shutil.rmtree(self.root / ".pawsnap" / "branches")
+        (self.root / ".pawsnap" / "branches").write_text("x")
+        probs = pawsnap.op_verify(self.repo)
+        self.assertEqual(probs.count("!den-dir:branches"), 1, repr(probs))
+
     def test_cli_end_to_end(self):
         self.write("a.txt", "cli\n")
         self.assertEqual(pawsnap.main(["add", "."]), 0)
