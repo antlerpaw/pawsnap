@@ -104,6 +104,16 @@ def tree_conflicts(paths) -> list[str]:
                          for i in range(1, len(rel.split("/")))))
 
 
+def clean_str(s) -> bool:
+    """Text that can actually be encoded: a lone surrogate (JSON
+    \\ud800 escape, or non-UTF8 argv bytes via surrogateescape) is a
+    str no UTF-8 writer can emit, so a hash-correct snapshot carrying
+    one in message/author/origin verified clean, then crashed log
+    with UnicodeEncodeError instead of refusing on load."""
+    return isinstance(s, str) \
+        and not any(0xD800 <= ord(c) <= 0xDFFF for c in s)
+
+
 def safe_hash(h) -> bool:
     """Blob ids are bare sha256 hex; anything else is a path in disguise."""
     return isinstance(h, str) and len(h) == 64 \
@@ -134,9 +144,9 @@ def snap_doc_ok(doc, sid: str | None = None) -> bool:
     t = doc.get("t")
     origin_ok = all(
         (isinstance(v, list) and len(v) == 2
-         and all(isinstance(x, str) for x in v))
+         and all(clean_str(x) for x in v))
         or (isinstance(v, dict)
-            and all(isinstance(x, str) for x in v.values()))
+            and all(clean_str(x) for x in v.values()))
         for k in ("o", "origin") if k in doc for v in (doc[k],))
     # core fields must be present (v2 m/a/t/f or v1 long form): a
     # hash-correct {} or partial doc is crafted, not a snapshot.
@@ -155,7 +165,7 @@ def snap_doc_ok(doc, sid: str | None = None) -> bool:
         and len(set(parents)) == len(parents) \
         and (branch is None
              or (isinstance(branch, str) and safe_branch(branch))) \
-        and all(isinstance(doc.get(k, ""), str)
+        and all(clean_str(doc.get(k, ""))
                 for k in ("m", "message", "a", "author", "b", "branch",
                           "time")) \
         and ("t" not in doc or (isinstance(t, int)
@@ -258,7 +268,7 @@ class Repo:
         fmt = meta.get("f", meta.get("format")) if isinstance(meta, dict) else None
         if not isinstance(meta, dict) or isinstance(fmt, bool) \
                 or fmt not in (1, 2) \
-                or not all(isinstance(meta.get(k, ""), str)
+                or not all(clean_str(meta.get(k, ""))
                            for k in ("o", "owner")):
             raise PawError("!den")
 
@@ -558,6 +568,10 @@ def status(repo: Repo) -> dict[str, list[str]]:
 
 
 def op_commit(repo: Repo, message: str, author: str) -> dict:
+    # never mint a snapshot load would refuse: non-UTF8 argv bytes
+    # arrive as surrogates and would crash every later log print
+    if not clean_str(message) or not clean_str(author):
+        raise PawError("!text")
     basket = repo.basket()
     if not isinstance(basket, dict):
         raise PawError("!basket")

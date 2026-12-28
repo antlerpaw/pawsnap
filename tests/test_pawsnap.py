@@ -889,6 +889,52 @@ class PawSnapTest(unittest.TestCase):
                          "keep\n")
         self.assertEqual(pawsnap.op_verify(self.repo), [])
 
+    def test_lone_surrogate_text_refuses_and_reports(self):
+        self.write("a.txt", "x\n")
+        snap = self.commit_all("base")
+        # hash-correct docs with a lone surrogate in message, author
+        # or origin: load refuses and verify reports, never verifies
+        # clean then crashes log with UnicodeEncodeError on print
+        for bad in ({"m": "x\ud800y", "a": "t", "t": 1,
+                     "f": snap["files"]},
+                    {"m": "x", "a": "t\udfff", "t": 1,
+                     "f": snap["files"]},
+                    {"m": "x", "a": "t", "t": 1, "f": snap["files"],
+                     "o": ["0" * 40, "repo\ud800"]},
+                    {"message": "x\ud800", "author": "t",
+                     "time": "2026-01-01T00:00:00Z",
+                     "files": snap["files"]}):
+            sid = pawsnap.sha256_hex(pawsnap.canonical(bad))
+            pawsnap.write_json(
+                self.root / ".pawsnap/snapshots" / f"{sid}.json", bad)
+            with self.assertRaises(PawError, msg=repr(bad)):
+                self.repo.load_snapshot(sid)
+            self.assertIn(f"!snap:{sid[:8]}",
+                          pawsnap.op_verify(self.repo), repr(bad))
+            (self.root / ".pawsnap/snapshots" / f"{sid}.json").unlink()
+        # commit never mints one either (non-UTF8 argv surrogates),
+        # and the branch tip does not move
+        self.write("a.txt", "y\n")
+        pawsnap.op_add(self.repo, ["."])
+        for msg, author in (("bad\ud800", "t"), ("ok", "t\udfff")):
+            with self.assertRaises(PawError):
+                pawsnap.op_commit(self.repo, msg, author)
+        self.assertEqual(self.repo.head_snapshot_id(), snap["id"])
+        # den owner surrogate refuses on find and reports in verify
+        marker = self.root / ".pawsnap/den.json"
+        raw = marker.read_text()
+        marker.write_text('{"f":2,"o":"cwel\\ud800"}')
+        with self.assertRaises(PawError):
+            Repo.find(self.root)
+        self.assertIn("!den", pawsnap.op_verify(self.repo))
+        marker.write_text(raw)
+        # real unicode text still commits, loads and verifies
+        good = pawsnap.op_commit(self.repo, "woof \U0001f43e zażółć",
+                                 "t")
+        self.assertEqual(self.repo.load_snapshot(good["id"])["message"],
+                         "woof \U0001f43e zażółć")
+        self.assertEqual(pawsnap.op_verify(self.repo), [])
+
     def test_cli_end_to_end(self):
         self.write("a.txt", "cli\n")
         self.assertEqual(pawsnap.main(["add", "."]), 0)
