@@ -357,8 +357,15 @@ class Repo:
     def find(cls, start: Path | None = None) -> "Repo":
         here = (start or Path.cwd()).resolve()
         for candidate in [here, *here.parents]:
-            if (candidate / DEN / "den.json").exists() \
-                    or (candidate / DEN / "den.json").is_symlink():
+            # any .pawsnap entry stops the climb, not only a marker:
+            # an empty/half-made den dir, or a file/FIFO/link squatting
+            # on the den name with no den.json behind it, fell through
+            # to an ancestor den, so status/add inside it silently
+            # read and staged into the parent repo. Refuse here like
+            # a crafted marker; a plain subdir still finds its parent,
+            # and init can still complete an empty den dir in place.
+            if (candidate / DEN).exists() \
+                    or (candidate / DEN).is_symlink():
                 repo = cls(candidate)
                 repo.check_den()
                 return repo

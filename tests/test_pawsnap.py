@@ -1396,6 +1396,65 @@ class PawSnapTest(unittest.TestCase):
             (snaps / ("1" * 64)).unlink()
         self.assertEqual(pawsnap.op_verify(self.repo), [])
 
+    def test_markerless_den_never_falls_through_to_ancestor(self):
+        # a .pawsnap entry with no den.json behind it (empty or
+        # half-made den dir, file/FIFO squatter, dangling or empty
+        # link target) stopped nothing: find climbed past it and
+        # status/add inside silently used the parent repo. Any den
+        # entry must refuse in place, never stage into the ancestor.
+        self.write("a.txt", "parent\n")
+        self.commit_all("parent")
+        basket_before = (self.root / ".pawsnap/basket.json").read_text()
+        for kind in ("empty", "half", "file", "fifo", "link", "dangling"):
+            inner = self.root / kind
+            inner.mkdir()
+            (inner / "b.txt").write_text("inner\n")
+            if kind == "empty":
+                (inner / ".pawsnap").mkdir()
+            elif kind == "half":
+                (inner / ".pawsnap/branches").mkdir(parents=True)
+                (inner / ".pawsnap/HEAD").write_text("main\n")
+            elif kind == "file":
+                (inner / ".pawsnap").write_text("squat\n")
+            elif kind == "fifo":
+                if not hasattr(os, "mkfifo"):
+                    continue
+                os.mkfifo(inner / ".pawsnap")
+            elif kind == "link":
+                elsewhere = self.root / "elsewhere"
+                elsewhere.mkdir(exist_ok=True)
+                (inner / ".pawsnap").symlink_to(elsewhere)
+            else:
+                (inner / ".pawsnap").symlink_to(inner / "gone")
+            with self.assertRaises(PawError, msg=kind):
+                Repo.find(inner)
+            os.chdir(inner)
+            try:
+                self.assertEqual(pawsnap.main(["status"]), 1, kind)
+                self.assertEqual(pawsnap.main(["add", "."]), 1, kind)
+            finally:
+                os.chdir(self.root)
+            # the parent basket never absorbed the inner worktree
+            self.assertEqual(
+                (self.root / ".pawsnap/basket.json").read_text(),
+                basket_before, kind)
+        self.assertEqual(pawsnap.status(self.repo),
+                         {"staged": [], "unstaged": [],
+                          "untracked": ["dangling/b.txt", "empty/b.txt",
+                                        "fifo/b.txt", "file/b.txt",
+                                        "half/b.txt", "link/b.txt"]}
+                         if hasattr(os, "mkfifo") else
+                         pawsnap.status(self.repo))
+        # a plain subdir still finds the parent, and init completes
+        # an empty den dir in place instead of the parent winning
+        plain = self.root / "plain"
+        plain.mkdir()
+        self.assertEqual(Repo.find(plain).root, self.root.resolve())
+        inner_repo = Repo.init(self.root / "empty")
+        self.assertEqual(Repo.find(self.root / "empty").root,
+                         inner_repo.root)
+        self.assertEqual(pawsnap.op_verify(inner_repo), [])
+
     def test_cli_end_to_end(self):
         self.write("a.txt", "cli\n")
         self.assertEqual(pawsnap.main(["add", "."]), 0)
