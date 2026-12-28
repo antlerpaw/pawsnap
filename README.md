@@ -16,3 +16,4 @@ Snapshot form purity validated on load+verify: mixed v1/v2 aliases (f+files, p+p
 Duplicate JSON keys in snapshot/basket/den.json refuse on load and report in verify: a hidden first message, manifest entry, staged hash or format never silently last-wins or verifies clean.
 Total manifest path length validated on load+verify+commit+checkout: many legal components adding past PATH_MAX refuse and report in verify, root-aware checkout preflight refuses before touching the worktree, never an OSError crash midway.
 Deeply nested JSON in snapshot/basket/den.json refuses on load and reports in verify: a crafted doc past the decoder stack limit is a bad doc, never a RecursionError crash.
+Missing basket.json refuses on status/add/commit/checkout and reports in verify: a deleted staging file is crafted den state, never an empty basket that verifies clean or commits an empty manifest wiping tracked files.

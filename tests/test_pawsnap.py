@@ -822,6 +822,34 @@ class PawSnapTest(unittest.TestCase):
                          snap["id"])
         self.assertEqual(pawsnap.op_verify(self.repo), [])
 
+    def test_missing_basket_refuses_and_reports(self):
+        self.write("a.txt", "x\n")
+        snap = self.commit_all("base")
+        den = self.root / ".pawsnap"
+        basket = den / "basket.json"; raw_basket = basket.read_text()
+        tip = (den / "branches/main").read_text()
+        snaps = sorted(p.name for p in (den / "snapshots").iterdir())
+        basket.unlink()
+        # missing basket is crafted den state, not empty staging:
+        # status/add/commit/checkout refuse, verify reports, and no
+        # empty-manifest snapshot silently wipes the tracked files
+        with self.assertRaises(PawError):
+            pawsnap.status(self.repo)
+        with self.assertRaises(PawError):
+            pawsnap.op_add(self.repo, ["."])
+        with self.assertRaises(PawError):
+            pawsnap.op_commit(self.repo, "wipe", "tester")
+        with self.assertRaises(PawError):
+            pawsnap.op_checkout(self.repo, "main", force=True)
+        self.assertIn("!basket", pawsnap.op_verify(self.repo))
+        self.assertEqual((den / "branches/main").read_text(), tip)
+        self.assertEqual(sorted(p.name for p in
+                                (den / "snapshots").iterdir()), snaps)
+        self.assertEqual((self.root / "a.txt").read_text(), "x\n")
+        basket.write_text(raw_basket)
+        self.assertEqual(self.repo.basket(), snap["files"])
+        self.assertEqual(pawsnap.op_verify(self.repo), [])
+
     def test_cli_end_to_end(self):
         self.write("a.txt", "cli\n")
         self.assertEqual(pawsnap.main(["add", "."]), 0)

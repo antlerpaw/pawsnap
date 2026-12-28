@@ -422,7 +422,14 @@ class Repo:
 
     # -- basket (staging area) -------------------------------------------
     def basket(self) -> dict[str, str]:
-        basket = read_json(self.den / "basket.json", {})
+        # init/hub/migrate always create basket.json, so a missing
+        # one is crafted den state, not an empty staging area: the
+        # old {} default verified clean and let commit silently wipe
+        # the whole manifest into an empty snapshot.
+        p = self.den / "basket.json"
+        if not p.is_symlink() and not p.is_file():
+            raise PawError("!basket")
+        basket = read_json(p, {})
         if not isinstance(basket, dict):
             raise PawError("!basket")
         return basket
