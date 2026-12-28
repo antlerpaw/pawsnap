@@ -343,7 +343,12 @@ class Repo:
         d = self.den / "branches"
         if d.exists() and not d.is_dir():
             raise PawError("!den-dir:branches")
-        return sorted(p.name for p in d.iterdir() if p.is_file()) if d.exists() else []
+        # only real branch files list: a crafted entry name (ESC,
+        # newline) must never echo into the line protocol from a
+        # plain branch listing; verify still reports the entry
+        return sorted(p.name for p in d.iterdir()
+                      if p.is_file() and not p.is_symlink()
+                      and safe_branch(p.name)) if d.exists() else []
 
     def branch_tip(self, branch: str) -> str | None:
         if not safe_branch(branch):
@@ -452,7 +457,7 @@ class Repo:
         return p.read_bytes()
 
     # -- basket (staging area) -------------------------------------------
-    def basket(self) -> dict[str, str]:
+    def _basket_raw(self) -> dict[str, str]:
         # init/hub/migrate always create basket.json, so a missing
         # one is crafted den state, not an empty staging area: the
         # old {} default verified clean and let commit silently wipe
@@ -463,6 +468,27 @@ class Repo:
         basket = read_json(p, {})
         if not isinstance(basket, dict):
             raise PawError("!basket")
+        return basket
+
+    def basket(self) -> dict[str, str]:
+        # form, not just presence: a crafted entry (traversal or
+        # ESC path, non-hash value, file-also-directory tree) was
+        # only refused by commit/verify, while status echoed the
+        # raw path into the line protocol, add silently carried
+        # the entry into the rewritten basket and staged diff
+        # printed it in headers. Refuse on every read like a
+        # crafted snapshot manifest; verify reads raw to report
+        # each problem. Blob existence stays commit/verify's job,
+        # so a ghost/corrupt staged blob can still be re-added.
+        basket = self._basket_raw()
+        for rel, h in sorted(basket.items()):
+            if not safe_rel(rel):
+                raise PawError(f"!basket-path:{disp(rel)}")
+            if not safe_hash(h):
+                raise PawError(f"!basket-hash:{disp(rel)}")
+        conflicts = tree_conflicts(basket)
+        if conflicts:
+            raise PawError(f"!basket-tree:{disp(conflicts[0])}")
         return basket
 
     def set_basket(self, manifest: dict[str, str]) -> None:
@@ -763,7 +789,7 @@ def op_verify(repo: Repo) -> list[str]:
             elif tip and not (repo.den / "snapshots" / f"{tip}.json").is_file():
                 problems.append(f"!no-snap:{disp(bp.name)}:{tip[:8]}")
     try:
-        basket = repo.basket()
+        basket = repo._basket_raw()
     except PawError:
         problems.append("!basket")
         basket = {}
@@ -916,7 +942,11 @@ def main(argv: list[str] | None = None) -> int:
         elif args.cmd == "branch":
             if args.name:
                 if not safe_branch(args.name): raise PawError(f"!branch:{disp(args.name)}")
-                if args.name in repo.branches(): raise PawError(f"!exists:{disp(args.name)}")
+                # any squatter counts, not only a listable branch:
+                # a directory or link at the name must refuse, not
+                # crash write_text or be written through
+                squat = repo.den / "branches" / args.name
+                if squat.exists() or squat.is_symlink(): raise PawError(f"!exists:{disp(args.name)}")
                 tip = repo.head_snapshot_id()
                 if tip: repo.load_snapshot(tip)
                 write_text(repo.den / "branches" / args.name, (tip + "\n") if tip else "")

@@ -1013,6 +1013,75 @@ class PawSnapTest(unittest.TestCase):
         marker.write_text(raw)
         self.assertEqual(pawsnap.op_verify(self.repo), [])
 
+    def test_basket_form_and_branch_entry_integrity(self):
+        import contextlib, io, shutil
+        self.write("a.txt", "x\n")
+        snap = self.commit_all("base")
+        h = snap["files"]["a.txt"]
+        # crafted basket form (ESC/traversal path, bad hash, tree
+        # conflict) refuses on status/add/staged-diff/checkout, not
+        # only commit: status must not echo the raw path, add must
+        # not carry the entry into the rewritten basket, and
+        # verify still reports each problem escaped
+        for bad, tag in (({"a\x1b.txt": h}, "!basket-path:"),
+                         ({"../evil.txt": h}, "!basket-path:"),
+                         ({"a.txt": "../../etc/passwd"}, "!basket-hash:"),
+                         ({"a.txt": 7}, "!basket-hash:"),
+                         ({"a": h, "a/b": h}, "!basket-tree:")):
+            self.repo.set_basket(bad)
+            raw = (self.root / ".pawsnap/basket.json").read_text()
+            for op in (lambda: pawsnap.status(self.repo),
+                       lambda: pawsnap.op_add(self.repo, ["."]),
+                       lambda: pawsnap.op_add(self.repo, ["a.txt"]),
+                       lambda: pawsnap.op_checkout(
+                           self.repo, "main", force=True)):
+                with self.assertRaises(PawError, msg=repr(bad)) as ctx:
+                    op()
+                self.assertNotIn("\x1b", str(ctx.exception))
+            self.assertEqual(pawsnap.main(["diff", "-s"]), 1, repr(bad))
+            self.assertEqual(
+                (self.root / ".pawsnap/basket.json").read_text(), raw)
+            probs = pawsnap.op_verify(self.repo)
+            self.assertTrue(any(x.startswith(tag) for x in probs),
+                            repr(probs))
+            self.assertFalse(any("\x1b" in x for x in probs),
+                             repr(probs))
+        # form only: a ghost staged blob still lists in status and
+        # re-add repairs the basket, commit/verify refuse it
+        self.repo.set_basket({"a.txt": "1" * 64})
+        self.assertEqual(pawsnap.status(self.repo)["staged"], ["a.txt"])
+        self.assertIn("!basket-blob:a.txt", pawsnap.op_verify(self.repo))
+        with self.assertRaises(PawError):
+            pawsnap.op_commit(self.repo, "ghost", "tester")
+        pawsnap.op_add(self.repo, ["."])
+        self.assertEqual(self.repo.basket(), snap["files"])
+        # crafted branch entries never list or echo: ESC/newline
+        # names, a directory and a link squatting on branch names;
+        # verify reports them, branch create refuses the squatters
+        den = self.root / ".pawsnap"
+        (den / "branches/evil\x1b").write_text(snap["id"] + "\n")
+        (den / "branches/evil\nname").write_text(snap["id"] + "\n")
+        (den / "branches/squat").mkdir()
+        (den / "branches/link").symlink_to(den / "branches/main")
+        self.assertEqual(self.repo.branches(), ["main"])
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            self.assertEqual(pawsnap.main(["branch"]), 0)
+        self.assertEqual(buf.getvalue(), "*main\n")
+        probs = pawsnap.op_verify(self.repo)
+        self.assertIn("!symlink:link", probs)
+        self.assertTrue(any(x.startswith("!branch:") for x in probs),
+                        repr(probs))
+        self.assertFalse(any("\x1b" in x or "\n" in x for x in probs),
+                         repr(probs))
+        self.assertEqual(pawsnap.main(["branch", "squat"]), 1)
+        self.assertEqual(pawsnap.main(["branch", "link"]), 1)
+        (den / "branches/evil\x1b").unlink()
+        (den / "branches/evil\nname").unlink()
+        shutil.rmtree(den / "branches/squat")
+        (den / "branches/link").unlink()
+        self.assertEqual(pawsnap.op_verify(self.repo), [])
+
     def test_cli_end_to_end(self):
         self.write("a.txt", "cli\n")
         self.assertEqual(pawsnap.main(["add", "."]), 0)
