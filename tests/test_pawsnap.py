@@ -1357,6 +1357,45 @@ class PawSnapTest(unittest.TestCase):
         self.assertIn(f"!blob:{h[:8]}:a.txt", probs)
         self.assertNotIn(f"!blob:{h[:8]}", probs)
 
+    def test_snapshot_store_inventory_integrity(self):
+        # only *.json entries were checked: a stray file, FIFO,
+        # directory, link or ESC/non-UTF8 name in snapshots/
+        # verified clean, though no op can create one. A regular
+        # stray .tmp stays clean, like in the blob store.
+        self.write("a.txt", "x\n"); self.commit_all("one")
+        snaps = self.root / ".pawsnap" / "snapshots"
+        (snaps / "stray.tmp").write_text("leftover")
+        self.assertEqual(pawsnap.op_verify(self.repo), [])
+        (snaps / "evil.txt").write_text("x")
+        (snaps / "evil\x1b[31m").write_text("x")
+        fd = os.open(os.fsencode(snaps) + b"/\xffbad",
+                     os.O_CREAT | os.O_WRONLY)
+        os.close(fd)
+        if hasattr(os, "mkfifo"):
+            os.mkfifo(snaps / ("1" * 64))
+        (snaps / ("2" * 64)).mkdir()
+        (snaps / ("3" * 64)).symlink_to(snaps / "evil.txt")
+        probs = pawsnap.op_verify(self.repo)
+        for want in ("!snap:evil.txt", "!snap:11111111",
+                     "!snap:22222222", "!snap:33333333"):
+            if want == "!snap:11111111" and not hasattr(os, "mkfifo"):
+                continue
+            self.assertIn(want, probs)
+        self.assertTrue(any(x.startswith("!snap:") and "\\x1b" in x
+                            for x in probs), repr(probs))
+        self.assertFalse(any("\x1b" in x or "\n" in x
+                             or any(0xD800 <= ord(c) <= 0xDFFF
+                                    for c in x) for x in probs),
+                         repr(probs))
+        for name in ("evil.txt", "evil\x1b[31m", "2" * 64, "3" * 64):
+            p = snaps / name
+            p.rmdir() if p.is_dir() and not p.is_symlink() \
+                else p.unlink()
+        os.unlink(os.fsencode(snaps) + b"/\xffbad")
+        if hasattr(os, "mkfifo"):
+            (snaps / ("1" * 64)).unlink()
+        self.assertEqual(pawsnap.op_verify(self.repo), [])
+
     def test_cli_end_to_end(self):
         self.write("a.txt", "cli\n")
         self.assertEqual(pawsnap.main(["add", "."]), 0)

@@ -940,6 +940,17 @@ def op_verify(repo: Repo) -> list[str]:
                 problems.append(f"!no-blob:{h[:8]}:{disp(rel)}")
             elif file_sha256(blob) != h:
                 problems.append(f"!blob:{h[:8]}:{disp(rel)}")
+    # the snapshot store itself is den state too: only *.json
+    # entries were checked, so a stray file, FIFO, directory, link
+    # or ESC/non-UTF8 name beside the snapshots verified clean,
+    # though no op can create one. A regular stray .tmp stays
+    # clean (non-file temps reported above), as in the blob store.
+    snaps_dir = repo.den / "snapshots"
+    if snaps_dir.is_dir() and not snaps_dir.is_symlink():
+        for sp in sorted(snaps_dir.iterdir(), key=lambda p: p.name):
+            if sp.name.endswith(".json") or sp.name.endswith(".tmp"):
+                continue
+            problems.append(f"!snap:{disp(sp.name[:8])}")
     # the blob store itself is den state: only referenced blobs
     # were checked, so an unreferenced corrupt blob, a malformed
     # or ESC/non-UTF8 entry name, or a FIFO/directory/link named
