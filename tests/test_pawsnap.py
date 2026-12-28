@@ -1148,6 +1148,81 @@ class PawSnapTest(unittest.TestCase):
         os.unlink(os.fsencode(den) + b"/\xffbad.json")
         self.assertEqual(pawsnap.op_verify(self.repo), [])
 
+    def test_crafted_tmp_squatter_never_blocks_or_crashes(self):
+        # atomic-write temps are crafted input: a FIFO squatting on
+        # basket.json.tmp verified clean, then add blocked forever
+        # writing to it; a directory crashed with IsADirectoryError
+        if not hasattr(os, "mkfifo"):
+            self.skipTest("no mkfifo")
+        self.write("a.txt", "x\n"); snap = self.commit_all("one")
+        den = self.root / ".pawsnap"
+        tmp = den / "basket.json.tmp"
+        os.mkfifo(tmp)
+        self.assertIn("!tmp:basket.json.tmp", pawsnap.op_verify(self.repo))
+        self.write("a.txt", "y\n")
+        with self.assertRaises(PawError):
+            pawsnap.op_add(self.repo, ["."])
+        with self.assertRaises(PawError):
+            pawsnap.op_checkout(self.repo, "main", force=True)
+        self.assertEqual(self.repo.basket(), snap["files"])  # untouched
+        tmp.unlink(); tmp.mkdir()
+        self.assertIn("!tmp:basket.json.tmp", pawsnap.op_verify(self.repo))
+        with self.assertRaises(PawError):
+            pawsnap.op_add(self.repo, ["."])
+        tmp.rmdir(); tmp.symlink_to(den / "basket.json")
+        self.assertIn("!tmp:basket.json.tmp", pawsnap.op_verify(self.repo))
+        with self.assertRaises(PawError):
+            pawsnap.op_add(self.repo, ["."])
+        tmp.unlink()
+        # blob temp squatter: storing new content refuses, reports
+        h = pawsnap.sha256_hex(b"y\n")
+        os.mkfifo(den / "blobs" / f"{h}.tmp")
+        self.assertIn(f"!tmp:{h}.tmp", pawsnap.op_verify(self.repo))
+        with self.assertRaises(PawError):
+            pawsnap.op_add(self.repo, ["."])
+        (den / "blobs" / f"{h}.tmp").unlink()
+        # ESC/non-UTF8 temp names report escaped, never raw
+        os.mkfifo(den / "blobs" / "evil\x1b[31m.tmp")
+        fd = os.open(os.fsencode(den / "blobs") + b"/\xffbad.tmp",
+                     os.O_CREAT | os.O_WRONLY)
+        os.close(fd)  # regular stray temp: no hazard, not reported
+        os.mkfifo(den / "snapshots" / "snap.json.tmp")
+        probs = pawsnap.op_verify(self.repo)
+        self.assertIn("!tmp:snap.json.tmp", probs)
+        self.assertTrue(any(x.startswith("!tmp:") and "\\x1b" in x
+                            for x in probs), repr(probs))
+        self.assertFalse(any("\x1b" in x or "\n" in x
+                             or any(0xD800 <= ord(c) <= 0xDFFF
+                                    for c in x) for x in probs),
+                         repr(probs))
+        (den / "blobs" / "evil\x1b[31m.tmp").unlink()
+        os.unlink(os.fsencode(den / "blobs") + b"/\xffbad.tmp")
+        (den / "snapshots" / "snap.json.tmp").unlink()
+        # directory squatting on a write destination refuses, and a
+        # FIFO HEAD refuses set_head instead of blocking on it
+        dest = den / "snapshots" / "dest.json"; dest.mkdir()
+        with self.assertRaises(PawError):
+            pawsnap.write_json(dest, {})
+        dest.rmdir()
+        (den / "HEAD").unlink(); os.mkfifo(den / "HEAD")
+        with self.assertRaises(PawError):
+            self.repo.set_head("main")
+        (den / "HEAD").unlink(); (den / "HEAD").write_text("main\n")
+        # half-made den: init preflight refuses before writing, so
+        # removing the squatter lets a retry actually init
+        fresh = self.root / "fresh"
+        (fresh / ".pawsnap").mkdir(parents=True)
+        os.mkfifo(fresh / ".pawsnap" / "basket.json.tmp")
+        with self.assertRaises(PawError):
+            Repo.init(fresh)
+        self.assertFalse((fresh / ".pawsnap" / "den.json").exists())
+        (fresh / ".pawsnap" / "basket.json.tmp").unlink()
+        Repo.init(fresh)
+        # squatters gone: add/commit/verify all work again
+        pawsnap.op_add(self.repo, ["."])
+        pawsnap.op_commit(self.repo, "two", "tester")
+        self.assertEqual(pawsnap.op_verify(self.repo), [])
+
     def test_cli_end_to_end(self):
         self.write("a.txt", "cli\n")
         self.assertEqual(pawsnap.main(["add", "."]), 0)

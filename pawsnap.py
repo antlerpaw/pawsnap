@@ -231,10 +231,24 @@ def read_json(path: Path, default):
         raise PawError(f"!json:{disp(path.name)}")
 
 
-def write_text(path: Path, text: str) -> None:
-    """Den metadata write: never write through a planted symlink."""
-    if path.is_symlink() or path.parent.is_symlink():
+def refuse_squat(path: Path, kind: str = "tmp") -> None:
+    """A crafted non-file squatting on a den write target or its
+    atomic-write temp: writing to a FIFO blocks forever, a directory
+    crashes with IsADirectoryError, a link escapes. Only a regular
+    file (or nothing) may sit there; refuse before any write."""
+    if path.is_symlink():
         raise PawError(f"!symlink:{disp(path.name)}")
+    if path.exists() and not path.is_file():
+        raise PawError(f"!{kind}:{disp(path.name)}")
+
+
+def write_text(path: Path, text: str) -> None:
+    """Den metadata write: never write through a planted symlink,
+    and never block/crash on a FIFO/directory squatting on HEAD
+    or a branch file in a crafted half-made den."""
+    if path.parent.is_symlink():
+        raise PawError(f"!symlink:{disp(path.name)}")
+    refuse_squat(path, "text")
     path.write_text(text, encoding="utf-8")
 
 
@@ -252,10 +266,17 @@ def read_text(path: Path) -> str:
 def write_json(path: Path, obj) -> None:
     if path.parent.is_symlink():
         raise PawError(f"!symlink:{path.parent.name}")
+    if path.parent.exists() and not path.parent.is_dir():
+        raise PawError(f"!den-dir:{disp(path.parent.name)}")
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(path.suffix + ".tmp")
-    if tmp.is_symlink():
-        raise PawError(f"!symlink:{disp(tmp.name)}")
+    # a FIFO/directory squatting on the temp (basket.json.tmp in a
+    # crafted den) blocked add/checkout forever or crashed it, and
+    # a directory squatting on the destination crashed the replace;
+    # verify called such a den clean. Refuse before touching either.
+    refuse_squat(tmp)
+    if path.is_dir() and not path.is_symlink():
+        raise PawError(f"!json:{disp(path.name)}")
     tmp.write_text(json.dumps(obj,sort_keys=True,separators=(",",":"))+"\n",encoding="utf-8")
     tmp.replace(path)
 
@@ -333,14 +354,15 @@ class Repo:
         repo = cls(root)
         if (repo.den / "den.json").exists():
             raise PawError("!exists")
-        # preflight: a planted link anywhere in a half-made den must
-        # refuse before anything is written through it
+        # preflight: a planted link or FIFO/directory squatter
+        # anywhere in a half-made den must refuse before anything
+        # is written through it or blocks on it, and before a
+        # partial den makes every retry answer !exists
         for p in (repo.den / "den.json", repo.den / "HEAD",
                   repo.den / "branches" / DEFAULT_BRANCH,
                   repo.den / "basket.json",
                   repo.den / "den.json.tmp", repo.den / "basket.json.tmp"):
-            if p.is_symlink():
-                raise PawError(f"!symlink:{p.name}")
+            refuse_squat(p)
         for sub in ("branches", "snapshots", "blobs"):
             (repo.den / sub).mkdir(parents=True, exist_ok=True)
         write_json(repo.den / "den.json", {"f": FORMAT})
@@ -445,9 +467,10 @@ class Repo:
         # an existing blob whose bytes no longer hash to its name is
         # corrupt, not a cache hit: repair it from the data in hand
         if not p.exists() or sha256_hex(p.read_bytes()) != h:
+            if p.parent.exists() and not p.parent.is_dir():
+                raise PawError(f"!den-dir:{disp(p.parent.name)}")
             tmp = p.with_suffix(".tmp")
-            if tmp.is_symlink():
-                raise PawError(f"!symlink:{disp(tmp.name)}")
+            refuse_squat(tmp)  # FIFO blob temp blocks, dir crashes
             tmp.write_bytes(data)
             tmp.replace(p)
         return h
@@ -577,6 +600,7 @@ class Repo:
 # --------------------------------------------------------------------------
 
 def op_add(repo: Repo, paths: list[str]) -> list[str]:
+    refuse_squat(repo.den / "basket.json.tmp")  # before storing blobs
     basket = repo.basket()
     patterns = repo.ignore_patterns()
     added = []
@@ -715,6 +739,9 @@ def diff_manifests(repo: Repo, old: dict, new: dict,
 
 
 def op_checkout(repo: Repo, ref: str, force: bool = False) -> str:
+    # the basket rewrite lands after the worktree is touched, so a
+    # squatted basket temp must refuse here, not half-check-out
+    refuse_squat(repo.den / "basket.json.tmp")
     is_branch = ref in repo.branches()
     target_id = repo.resolve(ref)
     target = repo.manifest_of(target_id)
@@ -795,6 +822,14 @@ def op_verify(repo: Repo) -> list[str]:
     for sub in ("branches", "snapshots", "blobs"):
         if not (repo.den / sub).is_dir():
             problems.append(f"!den-dir:{sub}")
+    # atomic-write temps are den state too: a FIFO/directory/link
+    # squatting on *.tmp verified clean, then blocked or crashed
+    # the next add/commit/checkout; report it escaped, never raw
+    for d in (repo.den, repo.den / "snapshots", repo.den / "blobs"):
+        if d.is_dir():
+            for tp in sorted(d.glob("*.tmp")):
+                if tp.is_symlink() or not tp.is_file():
+                    problems.append(f"!tmp:{disp(tp.name)}")
     try:
         repo.ignore_patterns()
     except PawError as exc:
