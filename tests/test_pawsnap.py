@@ -482,6 +482,37 @@ class PawSnapTest(unittest.TestCase):
             self.assertEqual(Repo.find(self.root).root, self.root.resolve())
             self.assertEqual(pawsnap.op_verify(self.repo), [])
 
+    def test_den_marker_form_purity_integrity(self):
+        self.write("a.txt", "v1\n")
+        self.commit_all("v1")
+        marker = self.root / ".pawsnap/den.json"
+        raw = marker.read_text()
+        # mixed v1/v2 aliases, unknown keys and cross-era format
+        # values: find refuses, verify reports, never clean - a
+        # second format/owner must not hide in ignored fields
+        for bad in ('{"f":2,"format":99}', '{"format":1,"f":2}',
+                    '{"f":2,"o":"cwel","owner":"evil"}',
+                    '{"f":2,"x":"\\u001b[31m"}', '{"f":1}',
+                    '{"format":2}', '{"f":2.0}', '{"format":1.0}',
+                    '{"o":"cwel"}', '{"owner":"cwel"}',
+                    '{"format":1,"created":"whenever"}',
+                    '{"format":1,"created":42}',
+                    '{"format":1,"tool":42}'):
+            marker.write_text(bad)
+            with self.assertRaises(PawError, msg=bad):
+                Repo.find(self.root)
+            self.assertIn("!den", pawsnap.op_verify(self.repo), bad)
+        # pure v2, hub owner and real v1 markers still open/verify
+        for good in (raw, '{"f":2,"o":"cwel"}', '{"format":1}',
+                     '{"format":1,"tool":"pawsnap",'
+                     '"created":"2026-12-27T01:02:03Z"}',
+                     '{"format":1,"owner":"","tool":"pawsnap"}'):
+            marker.write_text(good)
+            self.assertEqual(Repo.find(self.root).root,
+                             self.root.resolve(), good)
+            self.assertEqual(pawsnap.op_verify(self.repo), [], good)
+        marker.write_text(raw)
+
     def test_snapshot_time_origin_fields_and_verify_parity(self):
         self.write("a.txt", "v1\n")
         snap = self.commit_all("v1")

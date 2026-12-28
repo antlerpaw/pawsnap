@@ -279,18 +279,40 @@ class Repo:
         """den.json is the format marker: a crafted, future-format or
         non-file marker must refuse, never verify clean or silently
         fall through to an ancestor den and write to the wrong repo.
-        v2 is {"f":2} (hub adds "o":owner), v1 {"format":1,...}."""
+        Form purity like snapshots: v2 is {"f":2} (hub adds
+        "o":owner), v1 {"format":1,"tool":..,"created":..} (owner
+        alias seen in the wild), never mixed. A marker carrying both
+        f and format, both o and owner, an unknown key, or a format
+        value from the other era ({"f":1}, {"format":2}) has fields
+        every reader silently ignores, so a second format/owner
+        could hide in it while find opens it and verify stays clean."""
         p = self.den / "den.json"
         if p.is_symlink():
             raise PawError("!symlink:den.json")
         if not p.is_file():
             raise PawError("!den")
         meta = read_json(p, None)
-        fmt = meta.get("f", meta.get("format")) if isinstance(meta, dict) else None
-        if not isinstance(meta, dict) or isinstance(fmt, bool) \
-                or fmt not in (1, 2) \
-                or not all(no_ctrl(meta.get(k, ""))
-                           for k in ("o", "owner")):
+        if not isinstance(meta, dict):
+            raise PawError("!den")
+        keys = set(meta)
+        if keys <= {"f", "o"}:
+            ok = type(meta.get("f")) is int and meta["f"] == 2 \
+                and no_ctrl(meta.get("o", ""))
+        elif keys <= {"format", "tool", "created", "owner"}:
+            created = meta.get("created", "")
+            try:
+                stamp_ok = not created or time.strftime(
+                    "%Y-%m-%dT%H:%M:%SZ",
+                    time.strptime(created, "%Y-%m-%dT%H:%M:%SZ")) == created
+            except (ValueError, TypeError):
+                stamp_ok = False
+            ok = type(meta.get("format")) is int and meta["format"] == 1 \
+                and all(no_ctrl(meta.get(k, ""))
+                        for k in ("tool", "owner")) \
+                and stamp_ok
+        else:
+            ok = False
+        if not ok:
             raise PawError("!den")
 
     @classmethod
