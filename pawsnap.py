@@ -111,9 +111,16 @@ def safe_rel(rel: str) -> bool:
             or len(rel.encode()) > 4094:
         return False
     parts = rel.split("/")
+    # reserved names are refused at any depth, not only the root:
+    # the scan skips .pawsnap/.git/__pycache__ components wherever
+    # they sit, so no op can stage sub/.git/config, yet a crafted
+    # manifest holding one verified clean, checkout materialised
+    # it (a nested markerless .pawsnap/HEAD even blocks find in
+    # that subdir), and status then showed it unstaged forever
+    # because the scan can never see the file it just wrote.
     return all(p not in ("", ".", "..") and len(p.encode()) <= 255
-               for p in parts) \
-        and parts[0] not in ALWAYS_SKIP
+               and p not in ALWAYS_SKIP
+               for p in parts)
 
 
 def tree_conflicts(paths) -> list[str]:

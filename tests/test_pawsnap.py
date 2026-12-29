@@ -1671,6 +1671,48 @@ class PawSnapTest(unittest.TestCase):
         self.assertEqual(pawsnap.status(self.repo),
                          {"staged": [], "unstaged": [], "untracked": []})
 
+    def test_nested_reserved_component_integrity(self):
+        # the scan skips .pawsnap/.git/__pycache__ at any depth, so
+        # no op can stage sub/.git/config; a crafted manifest with
+        # one verified clean, checkout wrote it (nested .pawsnap
+        # even blocks find below it) and status showed it unstaged
+        # forever. Refuse on load/basket/checkout, report in verify;
+        # near-miss names still stage and commit normally.
+        self.write("a.txt", "x\n")
+        snap = self.commit_all("one")
+        h = snap["files"]["a.txt"]
+        for evil in ("sub/.git/config", "sub/.pawsnap/HEAD",
+                     "sub/__pycache__/x.pyc", "sub/.git"):
+            doc = {"m": "e", "a": "t", "t": 1, "f": {evil: h}}
+            sid = pawsnap.sha256_hex(pawsnap.canonical(doc))
+            pawsnap.write_json(
+                self.root / ".pawsnap/snapshots" / f"{sid}.json", doc)
+            with self.assertRaises(PawError, msg=evil):
+                self.repo.load_snapshot(sid)
+            with self.assertRaises(PawError, msg=evil):
+                pawsnap.op_checkout(self.repo, sid, force=True)
+            self.assertIn(f"!path:{evil}", pawsnap.op_verify(self.repo))
+            self.assertFalse((self.root / evil).exists(), evil)
+            (self.root / ".pawsnap/snapshots" / f"{sid}.json").unlink()
+        pawsnap.write_json(self.root / ".pawsnap/basket.json",
+                           {"sub/.git/config": h})
+        with self.assertRaises(PawError) as cm:
+            self.repo.basket()
+        self.assertEqual(str(cm.exception),
+                         "!basket-path:sub/.git/config")
+        self.assertIn("!basket-path:sub/.git/config",
+                      pawsnap.op_verify(self.repo))
+        pawsnap.write_json(self.root / ".pawsnap/basket.json",
+                           dict(snap["files"]))
+        self.write("sub/.gitx/config", "ok\n")
+        self.write("sub/x.git", "ok\n")
+        self.write("sub/__pycache__2/x.pyc", "ok\n")
+        snap2 = self.commit_all("near misses")
+        self.assertEqual(sorted(snap2["files"]),
+                         ["a.txt", "sub/.gitx/config",
+                          "sub/__pycache__2/x.pyc", "sub/x.git"])
+        self.assertEqual(pawsnap.op_verify(self.repo), [])
+
     def test_cli_end_to_end(self):
         self.write("a.txt", "cli\n")
         self.assertEqual(pawsnap.main(["add", "."]), 0)
