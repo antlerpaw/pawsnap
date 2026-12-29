@@ -1552,6 +1552,77 @@ class PawSnapTest(unittest.TestCase):
                          inner_repo.root)
         self.assertEqual(pawsnap.op_verify(inner_repo), [])
 
+    def test_missing_den_subdir_refuses_not_crashes_or_heals(self):
+        # a deleted branches/snapshots/blobs is crafted den state
+        # like a missing basket, but add crashed FileNotFound on
+        # the blob temp, commit silently recreated an empty
+        # snapshots/ under an empty tip (write_json mkdir) and a
+        # deletion-only commit succeeded with no blob store.
+        # Verify already reported !den-dir; writes must refuse in
+        # preflight, never crash, heal or half-commit.
+        self.write("a.txt", "x\n"); self.commit_all("one")
+        self.write("a.txt", "y\n")
+        pawsnap.op_add(self.repo, ["."])
+        den = self.root / ".pawsnap"
+        snaps_before = sorted(p.name for p in
+                              (den / "snapshots").iterdir())
+        for sub in ("branches", "snapshots", "blobs"):
+            (den / sub).rename(den / (sub + ".bak"))
+            probs = pawsnap.op_verify(self.repo)
+            self.assertEqual(probs.count(f"!den-dir:{sub}"), 1,
+                             (sub, repr(probs)))
+            with self.assertRaises(PawError, msg=sub) as cm:
+                pawsnap.op_commit(self.repo, "two", "tester")
+            self.assertEqual(str(cm.exception), f"!den-dir:{sub}")
+            with self.assertRaises(PawError, msg=sub):
+                pawsnap.op_checkout(self.repo, "main", force=True)
+            self.assertEqual((self.root / "a.txt").read_text(),
+                             "y\n", sub)
+            if sub == "blobs":
+                with self.assertRaises(PawError) as cm:
+                    pawsnap.op_add(self.repo, ["."])
+                self.assertEqual(str(cm.exception), "!den-dir:blobs")
+                with self.assertRaises(PawError):
+                    self.repo.store_blob(b"new\n")
+            if sub == "branches":
+                with self.assertRaises(PawError) as cm:
+                    self.repo.set_branch_tip("main", "0" * 64)
+                self.assertEqual(str(cm.exception),
+                                 "!den-dir:branches")
+            if sub == "snapshots":
+                with self.assertRaises(PawError) as cm:
+                    pawsnap.write_json(den / "snapshots" / "x.json",
+                                       {})
+                self.assertEqual(str(cm.exception),
+                                 "!den-dir:snapshots")
+                # refused, not silently recreated empty
+                self.assertFalse((den / "snapshots").exists())
+            (den / (sub + ".bak")).rename(den / sub)
+            self.assertEqual(sorted(p.name for p in
+                                    (den / "snapshots").iterdir()),
+                             snaps_before, sub)
+        self.assertEqual(pawsnap.op_verify(self.repo), [])
+        # restored den commits normally, nothing was wedged
+        snap = pawsnap.op_commit(self.repo, "two", "tester")
+        self.assertEqual(self.repo.head_snapshot_id(), snap["id"])
+        # empty-tip heal case: fresh den, snapshots/ deleted,
+        # first commit must refuse and leave the store missing
+        fresh = Repo.init(self.root / "fresh")
+        (self.root / "fresh" / "b.txt").write_text("b\n")
+        os.chdir(self.root / "fresh")
+        try:
+            pawsnap.op_add(fresh, ["."])
+            (self.root / "fresh/.pawsnap/snapshots").rename(
+                self.root / "fresh/.pawsnap/snapshots.bak")
+            with self.assertRaises(PawError) as cm:
+                pawsnap.op_commit(fresh, "first", "tester")
+            self.assertEqual(str(cm.exception), "!den-dir:snapshots")
+            self.assertFalse(
+                (self.root / "fresh/.pawsnap/snapshots").exists())
+            self.assertIsNone(fresh.head_snapshot_id())
+        finally:
+            os.chdir(self.root)
+
     def test_cli_end_to_end(self):
         self.write("a.txt", "cli\n")
         self.assertEqual(pawsnap.main(["add", "."]), 0)

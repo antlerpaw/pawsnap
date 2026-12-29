@@ -280,6 +280,11 @@ def write_text(path: Path, text: str) -> None:
     or a branch file in a crafted half-made den."""
     if path.parent.is_symlink():
         raise PawError(f"!symlink:{disp(path.name)}")
+    if not path.parent.is_dir():
+        # a deleted branches/ (or den) is crafted state like a
+        # missing basket: refuse, never FileNotFound-crash the
+        # branch-tip/HEAD write or silently recreate the store
+        raise PawError(f"!den-dir:{disp(path.parent.name)}")
     refuse_squat(path, "text")
     path.write_text(text, encoding="utf-8")
 
@@ -304,9 +309,12 @@ def read_text(path: Path, limit: int = MAX_TEXT_BYTES) -> str:
 def write_json(path: Path, obj) -> None:
     if path.parent.is_symlink():
         raise PawError(f"!symlink:{path.parent.name}")
-    if path.parent.exists() and not path.parent.is_dir():
+    if not path.parent.is_dir():
+        # no silent heal: init creates the skeleton first, so a
+        # missing snapshots/ or den here is crafted state that
+        # verify reports as !den-dir; recreating an empty store
+        # under a live branch tip would orphan the history
         raise PawError(f"!den-dir:{disp(path.parent.name)}")
-    path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(path.suffix + ".tmp")
     # a FIFO/directory squatting on the temp (basket.json.tmp in a
     # crafted den) blocked add/checkout forever or crashed it, and
@@ -528,7 +536,9 @@ class Repo:
         # an existing blob whose bytes no longer hash to its name is
         # corrupt, not a cache hit: repair it from the data in hand
         if not p.exists() or file_sha256(p) != h:
-            if p.parent.exists() and not p.parent.is_dir():
+            if not p.parent.is_dir():
+                # a deleted blobs/ crashed add with FileNotFound
+                # on the temp write instead of refusing
                 raise PawError(f"!den-dir:{disp(p.parent.name)}")
             tmp = p.with_suffix(".tmp")
             refuse_squat(tmp)  # FIFO blob temp blocks, dir crashes
@@ -736,6 +746,17 @@ def op_commit(repo: Repo, message: str, author: str) -> dict:
     # and ESC/CR would drive the reader's terminal from log
     if not no_ctrl(message, "\n\t") or not no_ctrl(author):
         raise PawError("!text")
+    # the whole skeleton must stand before anything is written:
+    # a deleted subdir is crafted den state (verify: !den-dir),
+    # so commit refuses in preflight instead of crashing on the
+    # branch-tip write after the snapshot landed, silently
+    # recreating an empty snapshots/ under an empty tip, or
+    # committing a deletion-only basket with no blob store left
+    for sub in ("branches", "snapshots", "blobs"):
+        if (repo.den / sub).is_symlink():
+            raise PawError(f"!symlink:{sub}")
+        if not (repo.den / sub).is_dir():
+            raise PawError(f"!den-dir:{sub}")
     basket = repo.basket()
     if not isinstance(basket, dict):
         raise PawError("!basket")
