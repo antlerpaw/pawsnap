@@ -192,7 +192,8 @@ def snap_doc_ok(doc, sid: str | None = None) -> bool:
         (isinstance(v, list) and len(v) == 2
          and all(no_ctrl(x) for x in v))
         or (isinstance(v, dict)
-            and all(no_ctrl(x) for x in v.values()))
+            and all(no_ctrl(k) and no_ctrl(x)
+                    for k, x in v.items()))
         for k in ("o", "origin") if k in doc for v in (doc[k],))
     # core fields must be present (v2 m/a/t/f or v1 long form): a
     # hash-correct {} or partial doc is crafted, not a snapshot.

@@ -527,6 +527,10 @@ class PawSnapTest(unittest.TestCase):
                      "o": ["only"]},
                     {"m": "x", "a": "t", "t": 1, "f": snap["files"],
                      "o": [42, None]},
+                    # dict origins validate keys as well as values;
+                    # crafted control keys must not verify clean.
+                    {"m": "x", "a": "t", "t": 1, "f": snap["files"],
+                     "o": {"vcs\x1b": "git"}},
                     {"m": "x", "a": "t", "t": 1, "f": snap["files"],
                      "o": None},
                     {"m": ["x"], "a": "t", "t": 1, "f": snap["files"]},
