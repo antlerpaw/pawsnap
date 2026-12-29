@@ -642,22 +642,51 @@ class Repo:
         patterns = self.ignore_patterns()
         found = []
         for dirpath, dirnames, filenames in os.walk(self.root):
-            dirnames[:] = [d for d in dirnames if d not in ALWAYS_SKIP
-                           and not (Path(dirpath) / d).is_symlink()]
-            for name in filenames:
-                if (Path(dirpath) / name).is_symlink() \
-                        or not (Path(dirpath) / name).is_file():
-                    # links and special files (FIFO/socket/device) are
-                    # not stored; reading a FIFO would block forever
+            kept = []
+            for d in dirnames:
+                if d in ALWAYS_SKIP:
                     continue
-                rel = (Path(dirpath) / name).relative_to(self.root).as_posix()
+                dpath = Path(dirpath) / d
+                if len(dpath.as_posix().encode()) >= 4096:
+                    # past PATH_MAX even lstat crashes ENAMETOOLONG,
+                    # and walk would silently omit everything under
+                    # it; refuse unless ignored
+                    if not self.is_ignored(
+                            dpath.relative_to(self.root).as_posix(),
+                            patterns):
+                        raise PawError("!path:unsafe")
+                    continue
+                if not dpath.is_symlink():
+                    kept.append(d)
+            dirnames[:] = kept
+            for name in filenames:
+                full = Path(dirpath) / name
+                rel = full.relative_to(self.root).as_posix()
                 if self.is_ignored(rel, patterns):
+                    continue
+                if len(full.as_posix().encode()) < 4096 and (
+                        full.is_symlink() or not full.is_file()):
+                    # links and special files (FIFO/socket/device) are
+                    # not stored; reading a FIFO would block forever.
+                    # Past PATH_MAX this lstat itself crashes, so the
+                    # length is judged before touching the entry.
                     continue
                 if not no_ctrl(rel):
                     # a name the line protocol cannot print without
                     # forging lines or driving the terminal (ESC,
                     # newline, non-UTF8 bytes) refuses, never lists
                     raise PawError("!path:control")
+                if not safe_rel(rel) \
+                        or len(full.as_posix().encode()) >= 4096:
+                    # a name no manifest may hold (backslash, or a
+                    # path past PATH_MAX once this root is prefixed)
+                    # listed as plain untracked, then add-all failed
+                    # on it after storing earlier blobs, and stat or
+                    # hashing the root-overflow path crashed status
+                    # with ENAMETOOLONG. Refuse in the scan like a
+                    # control name; an ignored one is skipped above,
+                    # so .pawignore stays the escape hatch.
+                    raise PawError("!path:unsafe")
                 found.append(rel)
         return sorted(found)
 

@@ -1623,6 +1623,54 @@ class PawSnapTest(unittest.TestCase):
         finally:
             os.chdir(self.root)
 
+    def test_unsafe_worktree_name_refuses_in_scan(self):
+        # a backslash name no manifest may hold listed as plain
+        # untracked, then add-all failed on it after storing the
+        # earlier blobs; the scan refuses it like a control name,
+        # before anything is stored, and .pawignore skips it
+        self.write("ok.txt", "ok\n")
+        self.write("z\\bad.txt", "bs\n")
+        with self.assertRaises(PawError) as cm:
+            pawsnap.status(self.repo)
+        self.assertEqual(str(cm.exception), "!path:unsafe")
+        with self.assertRaises(PawError):
+            pawsnap.op_add(self.repo, ["."])
+        self.assertEqual(list((self.root / ".pawsnap/blobs").iterdir()), [])
+        self.assertEqual(self.repo.basket(), {})
+        self.assertEqual(pawsnap.op_verify(self.repo), [])
+        self.write(".pawignore", "*\\*\n")
+        self.assertEqual(pawsnap.status(self.repo)["untracked"],
+                         [".pawignore", "ok.txt"])
+        snap = self.commit_all("ignored backslash name")
+        self.assertEqual(sorted(snap["files"]), [".pawignore", "ok.txt"])
+        (self.root / "z\\bad.txt").unlink()
+        # a rel under the manifest cap that overflows PATH_MAX once
+        # this root is prefixed crashed status hashing with
+        # ENAMETOOLONG; the scan refuses it the same way
+        comp = "d" * 200
+        dir_rel_len = 20 * len(comp) + 19
+        name_len = 4096 - len(self.root.as_posix()) - dir_rel_len - 1
+        self.assertTrue(1 <= name_len <= 255)
+        for _ in range(20):
+            os.mkdir(comp)
+            os.chdir(comp)
+        try:
+            Path("f" * name_len).write_text("deep\n")
+            os.chdir(self.root)
+            with self.assertRaises(PawError) as cm:
+                pawsnap.status(self.repo)
+            self.assertEqual(str(cm.exception), "!path:unsafe")
+        finally:
+            os.chdir(self.root)
+            for _ in range(20):
+                os.chdir(comp)
+            Path("f" * name_len).unlink()
+            for _ in range(20):
+                os.chdir("..")
+                os.rmdir(comp)
+        self.assertEqual(pawsnap.status(self.repo),
+                         {"staged": [], "unstaged": [], "untracked": []})
+
     def test_cli_end_to_end(self):
         self.write("a.txt", "cli\n")
         self.assertEqual(pawsnap.main(["add", "."]), 0)
