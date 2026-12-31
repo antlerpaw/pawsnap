@@ -33,6 +33,7 @@ import sys
 import time
 import base64
 import urllib.request
+import math
 from pathlib import Path
 
 DEN = ".pawsnap"
@@ -76,7 +77,8 @@ def file_sha256(path: Path) -> str:
 
 
 def canonical(obj) -> bytes:
-    return json.dumps(obj, sort_keys=True, separators=(",", ":")).encode()
+    return json.dumps(obj, sort_keys=True, separators=(",", ":"),
+                      allow_nan=False).encode()
 
 
 def now_iso() -> str:
@@ -104,7 +106,7 @@ def safe_rel(rel: str) -> bool:
     past PATH_MAX (4096 with the root prefix and NUL), and such a
     manifest verified clean, loaded, then crashed checkout midway
     with OSError instead of refusing in preflight."""
-    if not rel or "\\" in rel or rel.startswith("/") \
+    if not isinstance(rel, str) or not rel or "\\" in rel or rel.startswith("/") \
             or any(ord(c) < 32 or 127 <= ord(c) < 160
                    or 0xD800 <= ord(c) <= 0xDFFF
                    for c in rel) \
@@ -126,7 +128,7 @@ def safe_rel(rel: str) -> bool:
 def tree_conflicts(paths) -> list[str]:
     """Paths that sit under another manifest path: a file cannot also
     be a directory, so {"a": h, "a/b": h} can never check out."""
-    seen = set(paths)
+    seen = {rel for rel in paths if isinstance(rel, str)}
     return sorted(rel for rel in seen
                   if any("/".join(rel.split("/")[:i]) in seen
                          for i in range(1, len(rel.split("/")))))
@@ -175,7 +177,7 @@ def snap_doc_ok(doc, sid: str | None = None) -> bool:
     ignores, so a second manifest/parent/message could hide in it
     while verify stays clean. A stored inner id (v1) must name this
     doc, not some other snapshot."""
-    if not isinstance(doc, dict):
+    if not isinstance(doc, dict) or not all(isinstance(k, str) for k in doc):
         return False
     keys = set(doc)
     v2 = {"p", "b", "m", "a", "t", "f", "o", "id"}
@@ -215,11 +217,21 @@ def snap_doc_ok(doc, sid: str | None = None) -> bool:
         and all(no_ctrl(doc.get(k, ""), "\n\t")
                 for k in ("m", "message")) \
         and all(no_ctrl(doc.get(k, ""))
-                for k in ("a", "author", "b", "branch", "time")) \
+                for k in ("a", "author", "b", "branch")) \
+        and ("time" not in doc or (isinstance(doc["time"], str)
+             and _valid_timestamp(doc["time"]))) \
         and ("t" not in doc or (isinstance(t, int)
                                 and not isinstance(t, bool)
                                 and 0 <= t <= 253402300799)) \
         and origin_ok
+
+
+def _valid_timestamp(value: str) -> bool:
+    try:
+        return time.strftime("%Y-%m-%dT%H:%M:%SZ",
+                             time.strptime(value, "%Y-%m-%dT%H:%M:%SZ")) == value
+    except (ValueError, TypeError, OverflowError):
+        return False
 
 
 def safe_branch(name: str) -> bool:
@@ -230,7 +242,7 @@ def safe_branch(name: str) -> bool:
     # as a branch. Byte length, not chars: unicode names hit the
     # component cap sooner. Checked last, after the alnum test has
     # excluded surrogates encode() would choke on.
-    return bool(name) and name != "HEAD" and ".." not in name \
+    return isinstance(name, str) and bool(name) and name != "HEAD" and ".." not in name \
         and all(c.isalnum() or c in "._-" for c in name) \
         and name[0].isalnum() and len(name.encode()) <= 255
 
@@ -248,6 +260,17 @@ def _no_dup_keys(pairs):
     return out
 
 
+def _reject_constant(value):
+    raise ValueError(f"non-finite:{value}")
+
+
+def _finite_float(value):
+    number = float(value)
+    if not math.isfinite(number):
+        raise ValueError("non-finite:number")
+    return number
+
+
 def read_json(path: Path, default):
     if path.is_symlink():
         raise PawError(f"!symlink:{disp(path.name)}")
@@ -263,7 +286,9 @@ def read_json(path: Path, default):
         if len(raw) > MAX_JSON_BYTES:
             raise PawError(f"!json:{disp(path.name)}")
         return json.loads(raw.decode("utf-8"),
-                          object_pairs_hook=_no_dup_keys)
+                          object_pairs_hook=_no_dup_keys,
+                          parse_constant=_reject_constant,
+                          parse_float=_finite_float)
     except (ValueError, UnicodeDecodeError, OSError, RecursionError):
         # RecursionError: a crafted deeply nested doc (den, basket or
         # snapshot) blows the JSON decoder stack; that is a bad doc

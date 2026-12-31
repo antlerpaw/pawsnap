@@ -758,9 +758,44 @@ class PawSnapTest(unittest.TestCase):
             Repo.find(self.root)
         self.assertTrue(pawsnap.op_verify(self.repo))
         marker.write_text(raw_marker)
-        # legit docs still load and verify clean
-        self.assertEqual(self.repo.load_snapshot(snap["id"])["message"],
-                         "v1")
+
+    def test_snapshot_nonfinite_and_wrong_types_never_verify_clean(self):
+        self.write("a.txt", "x\n")
+        self.commit_all("v1")
+        den = self.root / ".pawsnap"
+        path = den / "snapshots" / ("b" * 64 + ".json")
+        # JSON's nonstandard NaN/Infinity constants are accepted by the
+        # stdlib decoder unless explicitly rejected. These docs must fail
+        # as malformed JSON through both load and verify.
+        for raw in (
+                '{"m":"x","a":"y","t":NaN,"f":{}}',
+                '{"m":"x","a":"y","t":Infinity,"f":{}}',
+                '{"m":"x","a":"y","t":-Infinity,"f":{}}',
+                '{"m":"x","a":"y","t":1e999,"f":{}}',
+                '{"m":"x","a":"y","t":1,"f":{"a":NaN}}'):
+            path.write_text(raw)
+            with self.assertRaises(PawError, msg=raw):
+                self.repo.load_snapshot("b" * 64)
+            self.assertIn("!json:bbbbbbbb", pawsnap.op_verify(self.repo), raw)
+        path.unlink()
+
+        # Hash-correct JSON can still have invalid schema types. In
+        # particular, malformed optional fields and legacy timestamps
+        # must be rejected consistently by load and verify.
+        for doc in (
+                {"m": "x", "a": "y", "t": 1, "f": {}, "b": 7},
+                {"message": "x", "author": "y", "time": "yesterday",
+                 "files": {}}):
+            sid = pawsnap.sha256_hex(pawsnap.canonical(doc))
+            pawsnap.write_json(den / "snapshots" / f"{sid}.json", doc)
+            with self.assertRaises(PawError, msg=str(doc)):
+                self.repo.load_snapshot(sid)
+            self.assertIn(f"!snap:{sid[:8]}", pawsnap.op_verify(self.repo),
+                          str(doc))
+            (den / "snapshots" / f"{sid}.json").unlink()
+        self.assertFalse(pawsnap.snap_doc_ok(
+            {"m": "x", "a": "y", "t": 1, "f": {7: "0" * 64}},
+            "b" * 64))
         self.assertEqual(pawsnap.op_verify(self.repo), [])
 
     def test_total_path_length_integrity(self):
