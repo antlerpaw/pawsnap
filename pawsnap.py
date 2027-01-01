@@ -750,13 +750,20 @@ def op_add(repo: Repo, paths: list[str]) -> list[str]:
                            if not (repo.root / p).is_file()
                            or (repo.root / p).is_symlink())
             continue
-        if (Path.cwd() / raw).is_symlink():
-            raise PawError(f"!symlink:{disp(raw)}")
-        if (Path.cwd() / raw).exists() \
-                and not (Path.cwd() / raw).is_file() \
-                and not (Path.cwd() / raw).is_dir():
+        requested = Path(os.path.abspath(Path.cwd() / raw))
+        # Check the lexical path before resolve(): resolve follows
+        # intermediate symlinks, which used to make a link-to-inside-
+        # the-repo alias appear to be an ordinary file path.
+        cur = Path(requested.anchor)
+        for part in requested.parts[1:]:
+            cur = cur / part
+            if cur.is_symlink():
+                raise PawError(f"!symlink:{disp(raw)}")
+        if requested.exists() \
+                and not requested.is_file() \
+                and not requested.is_dir():
             raise PawError(f"!special:{disp(raw)}")
-        p = (Path.cwd() / raw).resolve()
+        p = requested.resolve()
         try:
             rel = p.relative_to(repo.root).as_posix()
         except ValueError:

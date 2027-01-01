@@ -318,6 +318,21 @@ class PawSnapTest(unittest.TestCase):
         self.assertEqual(self.repo.load_snapshot(snap["id"])["id"], snap["id"])
         self.assertEqual(pawsnap.op_verify(self.repo), [])
 
+    def test_add_rejects_intermediate_symlink_alias(self):
+        # resolve() must not erase an intermediate symlink that points
+        # back inside the repository; callers must stage the real path.
+        self.write("real/data.txt", "payload\n")
+        (self.root / "alias").symlink_to(self.root / "real", target_is_directory=True)
+        with self.assertRaisesRegex(PawError, "^!symlink:alias/data.txt$"):
+            pawsnap.op_add(self.repo, ["alias/data.txt"])
+        self.assertEqual(self.repo.basket(), {})
+
+        # Ordinary direct paths remain usable and preserve blob integrity.
+        self.assertEqual(pawsnap.op_add(self.repo, ["real/data.txt"]),
+                         ["real/data.txt"])
+        staged = self.repo.basket()
+        self.assertEqual(pawsnap.sha256_hex(b"payload\n"), staged["real/data.txt"])
+
     def test_crafted_den_content_refused(self):
         self.write("a.txt", "v1\n")
         snap = self.commit_all("v1")
