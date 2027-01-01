@@ -487,6 +487,8 @@ class Repo:
 
     def branches(self) -> list[str]:
         d = self.den / "branches"
+        if d.is_symlink():
+            raise PawError("!symlink:branches")
         if d.exists() and not d.is_dir():
             raise PawError("!den-dir:branches")
         # only real branch files list: a crafted entry name (ESC,
@@ -965,7 +967,12 @@ def op_verify(repo: Repo) -> list[str]:
         problems.append(str(exc))
     for sub in ("branches", "snapshots", "blobs"):
         # HEAD check above may already report branches; once is enough
-        if not (repo.den / sub).is_dir() \
+        store = repo.den / sub
+        if store.is_symlink():
+            problem = f"!symlink:{sub}"
+            if problem not in problems:
+                problems.append(problem)
+        elif not store.is_dir() \
                 and f"!den-dir:{sub}" not in problems:
             problems.append(f"!den-dir:{sub}")
     # atomic-write temps are den state too: a FIFO/directory/link
@@ -981,7 +988,7 @@ def op_verify(repo: Repo) -> list[str]:
     except PawError as exc:
         problems.append(str(exc))
     branches_dir = repo.den / "branches"
-    if branches_dir.is_dir():
+    if branches_dir.is_dir() and not branches_dir.is_symlink():
         for bp in sorted(branches_dir.iterdir()):
             if bp.is_symlink():
                 problems.append(f"!symlink:{disp(bp.name)}")
@@ -1019,7 +1026,11 @@ def op_verify(repo: Repo) -> list[str]:
         if blob.is_symlink() or not blob.is_file() \
                 or file_sha256(blob) != h:
             problems.append(f"!basket-blob:{disp(rel)}")
-    for snap_path in sorted((repo.den / "snapshots").glob("*.json")):
+    snapshots_dir = repo.den / "snapshots"
+    snapshot_paths = (sorted(snapshots_dir.glob("*.json"))
+                      if snapshots_dir.is_dir() and not snapshots_dir.is_symlink()
+                      else [])
+    for snap_path in snapshot_paths:
         if snap_path.is_symlink():
             problems.append(f"!symlink:{disp(snap_path.stem[:8])}")
             continue

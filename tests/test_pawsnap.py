@@ -297,6 +297,27 @@ class PawSnapTest(unittest.TestCase):
         self.assertIn(f"!symlink:{snap['id'][:8]}",
                       pawsnap.op_verify(self.repo))
 
+    def test_verify_never_walks_symlinked_store_directories(self):
+        self.write("a.txt", "safe\n")
+        snap = self.commit_all("safe")
+        den = self.root / ".pawsnap"
+        outside = self.root / "outside"
+        outside.mkdir()
+        (outside / "attacker.json").write_text("not a snapshot")
+        import shutil
+        for name in ("branches", "snapshots", "blobs"):
+            store = den / name
+            backup = den / (name + ".saved")
+            store.rename(backup)
+            store.symlink_to(outside, target_is_directory=True)
+            problems = pawsnap.op_verify(self.repo)
+            self.assertIn(f"!symlink:{name}", problems)
+            self.assertNotIn("!json:attacker", problems)
+            store.unlink()
+            backup.rename(store)
+        self.assertEqual(self.repo.load_snapshot(snap["id"])["id"], snap["id"])
+        self.assertEqual(pawsnap.op_verify(self.repo), [])
+
     def test_crafted_den_content_refused(self):
         self.write("a.txt", "v1\n")
         snap = self.commit_all("v1")
