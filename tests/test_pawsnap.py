@@ -1786,6 +1786,25 @@ class PawSnapTest(unittest.TestCase):
         self.assertEqual(pawsnap.main(["verify"]), 0)
         self.assertEqual(pawsnap.main(["show"]), 0)
 
+    def test_cli_staged_diff_uses_basket_and_rejects_refs(self):
+        import contextlib, io
+        self.write("a.txt", "before\n")
+        self.commit_all("before")
+        self.write("a.txt", "staged\n")
+        pawsnap.op_add(self.repo, ["a.txt"])
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            rc = pawsnap.main(["diff", "--staged"])
+        self.assertEqual(rc, 0)
+        self.assertIn("-before", output.getvalue())
+        self.assertIn("+staged", output.getvalue())
+        for refs in (("HEAD",), ("HEAD", "HEAD")):
+            errors = io.StringIO()
+            with contextlib.redirect_stderr(errors):
+                rc = pawsnap.main(["diff", "--staged", *refs])
+            self.assertEqual(rc, 1)
+            self.assertIn("!diff-args", errors.getvalue())
+
 
 if __name__ == "__main__":
     unittest.main()

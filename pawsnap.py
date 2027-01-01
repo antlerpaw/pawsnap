@@ -1191,6 +1191,8 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"{snap['id'][:8]} {snap['message']}" if not human else
                       f"{snap['id']} {snap['author']} {snap['time']} {snap['message']}")
         elif args.cmd == "diff":
+            if args.staged and args.refs:
+                raise PawError("!diff-args")
             if len(args.refs) == 2:
                 a, b = (repo.manifest_of(repo.resolve(r)) for r in args.refs)
                 out = diff_manifests(repo, a, b, "a", "b")
