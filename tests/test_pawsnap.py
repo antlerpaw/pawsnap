@@ -144,6 +144,39 @@ class PawSnapTest(unittest.TestCase):
         problems = pawsnap.op_verify(self.repo)
         self.assertTrue(any(p.startswith("!blob:") for p in problems))
 
+    def test_snapshot_archive_roundtrip_includes_history_and_blobs(self):
+        self.write("note.txt", "first\n")
+        first = self.commit_all("first")
+        self.write("note.txt", "second\n")
+        latest = self.commit_all("second")
+        archive = self.root / "portable.json"
+        self.assertEqual(pawsnap.export_snapshot(self.repo, "HEAD", archive), latest["id"])
+
+        other_root = self.root / "other"
+        other = Repo.init(other_root)
+        imported = pawsnap.import_snapshot(other, archive)
+        self.assertEqual(imported, latest["id"])
+        self.assertEqual(other.load_snapshot(imported)["parents"], [first["id"]])
+        self.assertEqual(other.load_snapshot(first["id"])["files"]["note.txt"],
+                         first["files"]["note.txt"])
+        self.assertEqual(pawsnap.op_verify(other), [])
+        self.assertIsNone(other.head_snapshot_id())
+
+    def test_snapshot_archive_rejects_tampered_blob_without_writing(self):
+        self.write("note.txt", "safe\n")
+        self.commit_all("safe")
+        archive = self.root / "portable.json"
+        pawsnap.export_snapshot(self.repo, "HEAD", archive)
+        doc = pawsnap.read_json(archive, None)
+        blob_id = next(iter(doc["blobs"]))
+        doc["blobs"][blob_id] = "dGFtcGVyZWQ="
+        pawsnap.write_json(archive, doc)
+        other = Repo.init(self.root / "other")
+        with self.assertRaises(PawError):
+            pawsnap.import_snapshot(other, archive)
+        self.assertEqual(list((other.den / "blobs").iterdir()), [])
+        self.assertEqual(list((other.den / "snapshots").iterdir()), [])
+
     def test_checkout_path_traversal_refused(self):
         self.write("a.txt", "v1\n")
         snap = self.commit_all("v1")

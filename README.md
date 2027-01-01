@@ -6,6 +6,7 @@ doc `.pawsnap/snapshots/<id>.json`: `{"p":[parent],"b":"br(!main)","m":"msg","a"
 v1 long docs read+verify. push: PAW_TOKEN env, POST {b,s,bl:{sha:b64}} ff-only.
 ex: `paw i x;cd x;echo woof>a;paw a .;paw c first;paw s;paw l;paw v`
 v checks HEAD, branch tips, basket, parents, snapshot ids, blobs: dangling/crafted state never verifies clean. Blob bytes must hash to their name on commit/read/checkout/diff/push; ghost or corrupt staged blob never commits, re-add repairs a corrupt blob.
+Portable snapshot archives: `paw export <ref> <file>` writes the selected snapshot, its complete parent history and required blobs as one JSON file; `paw import <file>` validates the archive and adds its objects without changing HEAD or branches. Import into an initialized den, then `paw checkout <snapshot-id>` to materialize it.
 Snapshot id must hash-match its doc on every read (log/show/checkout/branch/push), not only verify; crafted field types refuse instead of crashing.
 den.json marker validated on find/verify: crafted, future-format, symlink or non-file marker refuses (v1 {"format":1} and hub {"f":2,"o":owner} still open).
 Snapshot t/o fields validated on load+verify: huge/bool/string time and short/typed origin refuse, never crash or verify clean; verify reports blob-dir and missing HEAD.

@@ -1178,6 +1178,88 @@ def op_push(repo: Repo, target: str) -> str:
     return sid[:8]
 
 
+def export_snapshot(repo: Repo, ref: str, destination: Path) -> str:
+    """Write a portable, self-contained archive of a snapshot and its history."""
+    sid = repo.resolve(ref)
+    if not sid:
+        raise PawError("!empty")
+    todo, snapshots, blob_ids = [sid], {}, set()
+    while todo:
+        current = todo.pop()
+        if current in snapshots:
+            continue
+        snap = repo.load_snapshot(current)
+        raw = read_json(repo.den / "snapshots" / f"{current}.json", {})
+        snapshots[current] = raw
+        blob_ids.update(snap["files"].values())
+        todo.extend(snap["parents"])
+    archive = {"format": "pawsnap-archive-1", "head": sid,
+               "snapshots": snapshots,
+               "blobs": {h: base64.b64encode(repo.read_blob(h)).decode("ascii")
+                         for h in sorted(blob_ids)}}
+    destination = Path(destination)
+    if destination.is_symlink() or (destination.exists() and not destination.is_file()):
+        raise PawError(f"!archive:{disp(destination.name)}")
+    try:
+        destination.write_bytes(canonical(archive) + b"\n")
+    except OSError:
+        raise PawError(f"!archive:{disp(destination.name)}")
+    return sid
+
+
+def import_snapshot(repo: Repo, source: Path) -> str:
+    """Validate an archive completely, then add its snapshots and blobs."""
+    archive = read_json(Path(source), None)
+    if not isinstance(archive, dict) or set(archive) != {"format", "head", "snapshots", "blobs"} \
+            or archive["format"] != "pawsnap-archive-1" \
+            or not safe_hash(archive["head"]) \
+            or not isinstance(archive["snapshots"], dict) \
+            or not isinstance(archive["blobs"], dict):
+        raise PawError("!archive")
+    docs, blobs = archive["snapshots"], archive["blobs"]
+    needed = set()
+    for sid, doc in docs.items():
+        if not safe_hash(sid) or not snap_doc_ok(doc, sid) \
+                or sha256_hex(canonical({k: v for k, v in doc.items() if k != "id"})) != sid:
+            raise PawError("!archive-snapshot")
+        needed.update(doc.get("f", doc.get("files", {})).values())
+    if archive["head"] not in docs or set(blobs) != needed:
+        raise PawError("!archive-content")
+    for doc in docs.values():
+        for parent in doc.get("p", doc.get("parents", [])):
+            if parent not in docs and not (repo.den / "snapshots" / f"{parent}.json").is_file():
+                raise PawError("!archive-parent")
+    decoded = {}
+    try:
+        for h, encoded in blobs.items():
+            if not safe_hash(h) or not isinstance(encoded, str):
+                raise ValueError
+            data = base64.b64decode(encoded, validate=True)
+            if sha256_hex(data) != h:
+                raise ValueError
+            decoded[h] = data
+    except (ValueError, TypeError):
+        raise PawError("!archive-blob")
+    for h in decoded:
+        path = repo.den / "blobs" / h
+        if path.is_symlink() or (path.exists() and not path.is_file()) \
+                or (path.is_file() and file_sha256(path) != h):
+            raise PawError(f"!blob:{h[:8]}")
+    for sid, doc in docs.items():
+        path = repo.den / "snapshots" / f"{sid}.json"
+        if path.is_symlink() or (path.exists() and not path.is_file()):
+            raise PawError(f"!snap:{sid[:8]}")
+        if path.is_file() and read_json(path, None) != doc:
+            raise PawError(f"!snap:{sid[:8]}")
+    for data in decoded.values():
+        repo.store_blob(data)
+    for sid, doc in docs.items():
+        path = repo.den / "snapshots" / f"{sid}.json"
+        if not path.exists():
+            write_json(path, doc)
+    return archive["head"]
+
+
 def main(argv: list[str] | None = None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
     human = "-H" in argv; argv = [a for a in argv if a != "-H"]
@@ -1204,6 +1286,8 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("verify")
     sub.add_parser("stats")
     q = sub.add_parser("push"); q.add_argument("target")
+    q = sub.add_parser("export"); q.add_argument("ref"); q.add_argument("file")
+    q = sub.add_parser("import"); q.add_argument("file")
     args = parser.parse_args(argv)
     try:
         if args.cmd == "init":
@@ -1280,6 +1364,10 @@ def main(argv: list[str] | None = None) -> int:
                 print(" ".join(f"{key}={value}" for key, value in stats.items()))
         elif args.cmd == "push":
             print(op_push(repo, args.target))
+        elif args.cmd == "export":
+            print(export_snapshot(repo, args.ref, Path(args.file)))
+        elif args.cmd == "import":
+            print(import_snapshot(repo, Path(args.file)))
     except PawError as exc:
         print(str(exc), file=sys.stderr); return 1
     return 0
