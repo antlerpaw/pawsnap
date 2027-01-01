@@ -1802,6 +1802,34 @@ class PawSnapTest(unittest.TestCase):
         self.assertEqual(pawsnap.main(["fsck"]), 0)
         self.assertEqual(pawsnap.main(["show"]), 0)
 
+    def test_stats_counts_shared_content_and_cli_help(self):
+        import contextlib, io
+        self.write("a.txt", "same\n")
+        first = self.commit_all("first")
+        self.write("b.txt", "same\n")
+        self.commit_all("copy")
+        stats = pawsnap.repo_stats(self.repo)
+        self.assertEqual(stats, {"branches": 1, "snapshots": 2,
+                                 "files": 3, "unique_blobs": 1,
+                                 "logical_bytes": 15, "stored_bytes": 5,
+                                 "saved_bytes": 10})
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            self.assertEqual(pawsnap.main(["n"]), 0)
+        self.assertIn("snapshots=2", output.getvalue())
+        self.assertIn("saved_bytes=10", output.getvalue())
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            self.assertEqual(pawsnap.main(["--help", "-H"]), 0)
+        self.assertIn("n stats", output.getvalue())
+
+    def test_stats_refuses_corrupt_repository_with_verify_error(self):
+        self.write("a.txt", "data\n")
+        snap = self.commit_all("data")
+        (self.root / ".pawsnap/blobs" / snap["files"]["a.txt"]).write_bytes(b"bad")
+        with self.assertRaisesRegex(PawError, "^!basket-blob:"):
+            pawsnap.repo_stats(self.repo)
+
     def test_cli_verify_and_fsck_report_integrity_and_exit_status(self):
         import contextlib, io
         self.write("a.txt", "integrity\n")

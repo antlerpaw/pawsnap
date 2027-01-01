@@ -38,9 +38,9 @@ from pathlib import Path
 
 DEN = ".pawsnap"
 FORMAT = 2
-ALIAS={"i":"init","a":"add","s":"status","c":"commit","l":"log","d":"diff","b":"branch","o":"checkout","w":"show","v":"verify","fsck":"verify","p":"push"}
+ALIAS={"i":"init","a":"add","s":"status","c":"commit","l":"log","d":"diff","b":"branch","o":"checkout","w":"show","v":"verify","fsck":"verify","n":"stats","p":"push"}
 SHORT={"p":"parents","b":"branch","m":"message","a":"author","t":"time","f":"files","o":"origin"}
-HELP="i[path] a<path..> s c<msg> l[ref] d[-s][a b] b[name] o<ref>[-f] w[ref] v p<hub/den> ? -H"
+HELP="i[path] a<path..> s c<msg> l[ref] d[-s][a b] b[name] o<ref>[-f] w[ref] v n ? -H"
 DEFAULT_BRANCH = "main"
 ALWAYS_SKIP = {DEN, ".git", "__pycache__"}
 # Den metadata is crafted input too: HEAD/branch files hold at most
@@ -811,6 +811,32 @@ def status(repo: Repo) -> dict[str, list[str]]:
     return {"staged": staged, "unstaged": unstaged, "untracked": untracked}
 
 
+def repo_stats(repo: Repo) -> dict:
+    """Return validated repository and content-store size statistics."""
+    # Validate refs and manifests through the same readers used by the
+    # rest of the CLI. A stats report must not make a damaged repo look OK.
+    problems = op_verify(repo)
+    if problems:
+        raise PawError(problems[0])
+    snapshots = [repo.load_snapshot(p.stem)
+                 for p in sorted((repo.den / "snapshots").glob("*.json"))]
+    manifests = [s["files"] for s in snapshots]
+    unique_hashes = {h for manifest in manifests for h in manifest.values()}
+    logical = sum((repo.den / "blobs" / h).stat().st_size
+                  for manifest in manifests for h in manifest.values())
+    stored = sum((repo.den / "blobs" / h).stat().st_size
+                 for h in unique_hashes)
+    return {
+        "branches": len(repo.branches()),
+        "snapshots": len(snapshots),
+        "files": sum(len(manifest) for manifest in manifests),
+        "unique_blobs": len(unique_hashes),
+        "logical_bytes": logical,
+        "stored_bytes": stored,
+        "saved_bytes": logical - stored,
+    }
+
+
 def op_commit(repo: Repo, message: str, author: str) -> dict:
     # never mint a snapshot load would refuse: non-UTF8 argv bytes
     # arrive as surrogates and would crash every later log print,
@@ -1158,7 +1184,7 @@ def main(argv: list[str] | None = None) -> int:
     if not argv or argv[0] in ("?", "-h", "--help"):
         print(HELP if not human else
               "paw i init | a add | s status | c commit <msg> | l log | d diff [-s] | "
-              "b branch | o checkout [-f] | w show | v verify/fsck | p push <hub>/<den>\n"
+              "b branch | o checkout [-f] | w show | v verify/fsck | n stats\n"
               "out: .=none/clean +=added -=removed S/U/?=staged/unstaged/untracked "
               "@ref ok !err; ids 8 chars; -H human, long names also work")
         return 0
@@ -1176,6 +1202,7 @@ def main(argv: list[str] | None = None) -> int:
     q = sub.add_parser("checkout"); q.add_argument("ref"); q.add_argument("-f", "--force", action="store_true")
     q = sub.add_parser("show"); q.add_argument("ref", nargs="?", default="HEAD")
     sub.add_parser("verify")
+    sub.add_parser("stats")
     q = sub.add_parser("push"); q.add_argument("target")
     args = parser.parse_args(argv)
     try:
@@ -1244,6 +1271,13 @@ def main(argv: list[str] | None = None) -> int:
             problems = op_verify(repo)
             print("\n".join(problems) if problems else "ok")
             return 1 if problems else 0
+        elif args.cmd == "stats":
+            stats = repo_stats(repo)
+            if human:
+                for key, value in stats.items():
+                    print(f"{key}: {value}")
+            else:
+                print(" ".join(f"{key}={value}" for key, value in stats.items()))
         elif args.cmd == "push":
             print(op_push(repo, args.target))
     except PawError as exc:
