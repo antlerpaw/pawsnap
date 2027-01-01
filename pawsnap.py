@@ -1198,7 +1198,11 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"{snap['id'][:8]} {snap['message']}" if not human else
                       f"{snap['id']} {snap['author']} {snap['time']} {snap['message']}")
         elif args.cmd == "diff":
-            if args.staged and args.refs:
+            # diff has exactly three useful forms: worktree (0 refs),
+            # one snapshot vs worktree, or two snapshots.  argparse's
+            # nargs="*" accepts extras, so without this guard `diff A B C`
+            # silently fell through to the unrelated worktree diff.
+            if len(args.refs) > 2 or (args.staged and args.refs):
                 raise PawError("!diff-args")
             if len(args.refs) == 2:
                 a, b = (repo.manifest_of(repo.resolve(r)) for r in args.refs)

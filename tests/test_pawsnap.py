@@ -1813,12 +1813,31 @@ class PawSnapTest(unittest.TestCase):
         self.assertEqual(rc, 0)
         self.assertIn("-before", output.getvalue())
         self.assertIn("+staged", output.getvalue())
-        for refs in (("HEAD",), ("HEAD", "HEAD")):
+        for refs in (("HEAD",), ("HEAD", "HEAD"),
+                     ("HEAD", "HEAD", "HEAD")):
             errors = io.StringIO()
             with contextlib.redirect_stderr(errors):
                 rc = pawsnap.main(["diff", "--staged", *refs])
             self.assertEqual(rc, 1)
             self.assertIn("!diff-args", errors.getvalue())
+
+    def test_cli_diff_rejects_more_than_two_refs(self):
+        import contextlib, io
+        self.write("a.txt", "tracked\n")
+        self.commit_all("baseline")
+        # Three refs used to be silently ignored and produced the worktree
+        # diff. The CLI must reject the ambiguous invocation explicitly.
+        errors = io.StringIO()
+        with contextlib.redirect_stderr(errors):
+            rc = pawsnap.main(["diff", "HEAD", "HEAD", "HEAD"])
+        self.assertEqual(rc, 1)
+        self.assertEqual(errors.getvalue().strip(), "!diff-args")
+
+        # The two valid count forms still work after the arity guard.
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            self.assertEqual(pawsnap.main(["diff", "HEAD"]), 0)
+            self.assertEqual(pawsnap.main(["diff", "HEAD", "HEAD"]), 0)
 
 
 if __name__ == "__main__":
