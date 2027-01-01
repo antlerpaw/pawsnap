@@ -1799,7 +1799,33 @@ class PawSnapTest(unittest.TestCase):
         self.assertEqual(pawsnap.main(["checkout", "side"]), 0)
         self.assertEqual(pawsnap.main(["diff"]), 0)
         self.assertEqual(pawsnap.main(["verify"]), 0)
+        self.assertEqual(pawsnap.main(["fsck"]), 0)
         self.assertEqual(pawsnap.main(["show"]), 0)
+
+    def test_cli_verify_and_fsck_report_integrity_and_exit_status(self):
+        import contextlib, io
+        self.write("a.txt", "integrity\n")
+        snap = self.commit_all("integrity")
+        for command in ("verify", "fsck"):
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output):
+                self.assertEqual(pawsnap.main([command]), 0)
+            self.assertEqual(output.getvalue().strip(), "ok")
+
+        blob = self.root / ".pawsnap" / "blobs" / snap["files"]["a.txt"]
+        blob.unlink()
+        for command in ("verify", "fsck"):
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output):
+                self.assertEqual(pawsnap.main([command]), 1)
+            self.assertIn("!no-blob:", output.getvalue())
+
+        blob.write_bytes(b"tampered")
+        for command in ("verify", "fsck"):
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output):
+                self.assertEqual(pawsnap.main([command]), 1)
+            self.assertIn("!blob:", output.getvalue())
 
     def test_cli_staged_diff_uses_basket_and_rejects_refs(self):
         import contextlib, io

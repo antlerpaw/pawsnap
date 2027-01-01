@@ -38,7 +38,7 @@ from pathlib import Path
 
 DEN = ".pawsnap"
 FORMAT = 2
-ALIAS={"i":"init","a":"add","s":"status","c":"commit","l":"log","d":"diff","b":"branch","o":"checkout","w":"show","v":"verify","p":"push"}
+ALIAS={"i":"init","a":"add","s":"status","c":"commit","l":"log","d":"diff","b":"branch","o":"checkout","w":"show","v":"verify","fsck":"verify","p":"push"}
 SHORT={"p":"parents","b":"branch","m":"message","a":"author","t":"time","f":"files","o":"origin"}
 HELP="i[path] a<path..> s c<msg> l[ref] d[-s][a b] b[name] o<ref>[-f] w[ref] v p<hub/den> ? -H"
 DEFAULT_BRANCH = "main"
@@ -1158,7 +1158,7 @@ def main(argv: list[str] | None = None) -> int:
     if not argv or argv[0] in ("?", "-h", "--help"):
         print(HELP if not human else
               "paw i init | a add | s status | c commit <msg> | l log | d diff [-s] | "
-              "b branch | o checkout [-f] | w show | v verify | p push <hub>/<den>\n"
+              "b branch | o checkout [-f] | w show | v verify/fsck | p push <hub>/<den>\n"
               "out: .=none/clean +=added -=removed S/U/?=staged/unstaged/untracked "
               "@ref ok !err; ids 8 chars; -H human, long names also work")
         return 0
