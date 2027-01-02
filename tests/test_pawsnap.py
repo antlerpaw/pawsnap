@@ -1,4 +1,5 @@
 import os
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -72,6 +73,35 @@ class PawSnapTest(unittest.TestCase):
         st = pawsnap.status(self.repo)
         self.assertEqual(st["staged"], ["a.txt"])
         self.assertEqual(st["unstaged"], [])
+
+    def test_cat_reads_snapshot_bytes_and_refuses_invalid_inputs(self):
+        data = b"\x00\xffold\n"
+        (self.root / "binary").write_bytes(data)
+        first = self.commit_all("first")
+        (self.root / "binary").write_bytes(b"new")
+        self.commit_all("second")
+        self.assertEqual(pawsnap.snapshot_file(self.repo, first["id"][:8], "binary"), data)
+        self.assertEqual(pawsnap.snapshot_file(self.repo, "main", "binary"), b"new")
+        cli = Path(pawsnap.__file__).resolve()
+        result = subprocess.run([sys.executable, str(cli), "cat", first["id"], "binary"],
+                                cwd=self.root, capture_output=True)
+        self.assertEqual((result.returncode, result.stdout, result.stderr), (0, data, b""))
+        for ref, path in [("HEAD", "missing"), ("HEAD", "../binary"), ("bad-ref", "binary")]:
+            result = subprocess.run([sys.executable, str(cli), "cat", ref, path],
+                                    cwd=self.root, capture_output=True)
+            self.assertEqual(result.returncode, 1)
+            self.assertEqual(result.stdout, b"")
+            self.assertTrue(result.stderr.startswith(b"!"))
+        (self.root / ".pawsnap/blobs" / first["files"]["binary"]).write_bytes(b"corrupt")
+        result = subprocess.run([sys.executable, str(cli), "cat", first["id"], "binary"],
+                                cwd=self.root, capture_output=True)
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(result.stdout, b"")
+        self.assertTrue(result.stderr.startswith(b"!blob:"))
+
+    def test_cat_empty_head(self):
+        with self.assertRaisesRegex(PawError, "^!no-snap:"):
+            pawsnap.snapshot_file(self.repo, "HEAD", "file")
 
     def test_unstage_files_directories_and_initial_snapshot(self):
         self.write("new", "new")

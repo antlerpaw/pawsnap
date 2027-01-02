@@ -42,7 +42,7 @@ DEN = ".pawsnap"
 FORMAT = 2
 ALIAS={"i":"init","a":"add","s":"status","c":"commit","l":"log","d":"diff","b":"branch","o":"checkout","w":"show","v":"verify","fsck":"verify","n":"stats","p":"push"}
 SHORT={"p":"parents","b":"branch","m":"message","a":"author","t":"time","f":"files","o":"origin"}
-HELP="i[path] a<path..> s c<msg> l[ref] d[-s][a b] b[name] o<ref>[-f] w[ref] v n prune unstage<path..> ? -H"
+HELP="i[path] a<path..> s c<msg> l[ref] d[-s][a b] b[name] o<ref>[-f] w[ref] cat<ref> <path> v n prune unstage<path..> ? -H"
 DEFAULT_BRANCH = "main"
 ALWAYS_SKIP = {DEN, ".git", "__pycache__"}
 # Den metadata is crafted input too: HEAD/branch files hold at most
@@ -736,6 +736,19 @@ class Repo:
 # operations
 # --------------------------------------------------------------------------
 
+def snapshot_file(repo: Repo, ref: str, path: str) -> bytes:
+    """Read a file from a snapshot without modifying the worktree."""
+    if not safe_rel(path):
+        raise PawError(f"!path:{disp(path)}")
+    sid = repo.resolve(ref)
+    if sid is None:
+        raise PawError(f"!no-snap:{disp(ref)}")
+    manifest = repo.manifest_of(sid)
+    if path not in manifest:
+        raise PawError(f"!no-file:{disp(path)}")
+    return repo.read_blob(manifest[path])
+
+
 def op_add(repo: Repo, paths: list[str]) -> list[str]:
     refuse_squat(repo.den / "basket.json.tmp")  # before storing blobs
     basket = repo.basket()
@@ -1365,7 +1378,7 @@ def main(argv: list[str] | None = None) -> int:
     if not argv or argv[0] in ("?", "-h", "--help"):
         print(HELP if not human else
               "paw i init | a add | s status | c commit <msg> | l log | d diff [-s] | "
-              "b branch | o checkout [-f] | w show | v verify/fsck | n stats | prune | unstage <path..>\n"
+              "b branch | o checkout [-f] | w show | cat <ref> <path> | v verify/fsck | n stats | prune | unstage <path..>\n"
               "out: .=none/clean +=added -=removed S/U/?=staged/unstaged/untracked "
               "@ref ok !err; ids 8 chars; -H human, long names also work")
         return 0
@@ -1383,6 +1396,7 @@ def main(argv: list[str] | None = None) -> int:
     q = sub.add_parser("branch"); q.add_argument("name", nargs="?")
     q = sub.add_parser("checkout"); q.add_argument("ref"); q.add_argument("-f", "--force", action="store_true")
     q = sub.add_parser("show"); q.add_argument("ref", nargs="?", default="HEAD")
+    q = sub.add_parser("cat"); q.add_argument("ref"); q.add_argument("path")
     sub.add_parser("verify")
     sub.add_parser("stats")
     q = sub.add_parser("prune", help="retencja snapshotów")
@@ -1458,6 +1472,8 @@ def main(argv: list[str] | None = None) -> int:
             repo.load_snapshot(sid)  # HEAD/branch refs skip load in resolve
             if human: print(json.dumps(repo.load_snapshot(sid), sort_keys=True, separators=(",", ":")))
             else: print(read_text(repo.den / "snapshots" / f"{sid}.json", MAX_JSON_BYTES).strip())
+        elif args.cmd == "cat":
+            sys.stdout.buffer.write(snapshot_file(repo, args.ref, args.path))
         elif args.cmd == "verify":
             problems = op_verify(repo)
             print("\n".join(problems) if problems else "ok")
