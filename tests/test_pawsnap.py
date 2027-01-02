@@ -1,4 +1,5 @@
 import os
+import json
 import subprocess
 import sys
 import tempfile
@@ -73,6 +74,46 @@ class PawSnapTest(unittest.TestCase):
         st = pawsnap.status(self.repo)
         self.assertEqual(st["staged"], ["a.txt"])
         self.assertEqual(st["unstaged"], [])
+
+    def test_ls_snapshot_contents_and_errors(self):
+        cli = Path(pawsnap.__file__).resolve()
+        def run(*args):
+            return subprocess.run([sys.executable, str(cli), "ls", *args],
+                                  cwd=self.root, capture_output=True, text=True)
+
+        self.assertEqual(run().returncode, 1)  # unborn HEAD
+        self.write("dir/b", "same")
+        self.write("a", "same")
+        first = self.commit_all("first")
+        self.write("a", "changed")
+        second = self.commit_all("second")
+        basket = self.repo.basket()
+        result = run(first["id"][:8], "--json")
+        self.assertEqual(result.returncode, 0)
+        self.assertEqual(json.loads(result.stdout), [
+            {"path": path, "size": 4, "blob": first["files"][path]}
+            for path in ("a", "dir/b")])
+        self.assertIn("7 " + second["files"]["a"] + " a", run("main").stdout)
+        self.assertEqual(self.repo.basket(), basket)
+        self.assertEqual((self.root / "a").read_text(), "changed")
+        self.assertEqual(run("unknown").returncode, 1)
+        (self.root / ".pawsnap/blobs" / first["files"]["a"]).write_bytes(b"bad")
+        result = run(first["id"])
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(result.stdout, "")
+        self.assertTrue(result.stderr.startswith("!blob:"))
+        (self.root / ".pawsnap/blobs" / first["files"]["a"]).unlink()
+        self.assertTrue(run(first["id"]).stderr.startswith("!no-blob:"))
+
+    def test_ls_empty_snapshot(self):
+        self.write("file", "data")
+        self.commit_all("first")
+        (self.root / "file").unlink()
+        self.commit_all("empty")
+        cli = Path(pawsnap.__file__).resolve()
+        result = subprocess.run([sys.executable, str(cli), "ls", "--json"],
+                                cwd=self.root, capture_output=True, text=True)
+        self.assertEqual((result.returncode, result.stdout), (0, "[]\n"))
 
     def test_cat_reads_snapshot_bytes_and_refuses_invalid_inputs(self):
         data = b"\x00\xffold\n"
