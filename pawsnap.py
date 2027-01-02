@@ -42,7 +42,7 @@ DEN = ".pawsnap"
 FORMAT = 2
 ALIAS={"i":"init","a":"add","s":"status","c":"commit","l":"log","d":"diff","b":"branch","o":"checkout","w":"show","v":"verify","fsck":"verify","n":"stats","p":"push"}
 SHORT={"p":"parents","b":"branch","m":"message","a":"author","t":"time","f":"files","o":"origin"}
-HELP="i[path] a<path..> s c<msg> l[ref] d[-s][a b] b[name] o<ref>[-f] w[ref] v n prune ? -H"
+HELP="i[path] a<path..> s c<msg> l[ref] d[-s][a b] b[name] o<ref>[-f] w[ref] v n prune unstage<path..> ? -H"
 DEFAULT_BRANCH = "main"
 ALWAYS_SKIP = {DEN, ".git", "__pycache__"}
 # Den metadata is crafted input too: HEAD/branch files hold at most
@@ -797,6 +797,39 @@ def op_add(repo: Repo, paths: list[str]) -> list[str]:
     return added
 
 
+def op_unstage(repo: Repo, paths: list[str]) -> list[str]:
+    """Restore selected basket entries to HEAD without touching the worktree."""
+    head = repo.manifest_of(repo.head_snapshot_id())
+    basket = repo.basket()
+    known = set(head) | set(basket)
+    targets = set()
+    for raw in paths:
+        requested = Path(os.path.abspath(Path.cwd() / raw))
+        try:
+            rel = requested.relative_to(repo.root).as_posix()
+        except ValueError:
+            raise PawError(f"!outside:{disp(raw)}")
+        if rel != "." and not safe_rel(rel):
+            raise PawError(f"!path:{disp(raw)}")
+        matches = {p for p in known if rel == "." or p == rel
+                   or p.startswith(rel + "/")}
+        if not matches and rel != ".":
+            raise PawError(f"!no-file:{disp(raw)}")
+        targets.update(matches)
+    changed = sorted(p for p in targets if head.get(p) != basket.get(p))
+    for rel in changed:
+        if rel in head:
+            basket[rel] = head[rel]
+        else:
+            basket.pop(rel, None)
+    conflicts = tree_conflicts(basket)
+    if conflicts:
+        raise PawError(f"!basket-tree:{disp(conflicts[0])}")
+    if changed:
+        repo.set_basket(basket)
+    return changed
+
+
 def status(repo: Repo) -> dict[str, list[str]]:
     head = repo.manifest_of(repo.head_snapshot_id())
     basket = repo.basket()
@@ -1332,7 +1365,7 @@ def main(argv: list[str] | None = None) -> int:
     if not argv or argv[0] in ("?", "-h", "--help"):
         print(HELP if not human else
               "paw i init | a add | s status | c commit <msg> | l log | d diff [-s] | "
-              "b branch | o checkout [-f] | w show | v verify/fsck | n stats | prune\n"
+              "b branch | o checkout [-f] | w show | v verify/fsck | n stats | prune | unstage <path..>\n"
               "out: .=none/clean +=added -=removed S/U/?=staged/unstaged/untracked "
               "@ref ok !err; ids 8 chars; -H human, long names also work")
         return 0
@@ -1341,6 +1374,7 @@ def main(argv: list[str] | None = None) -> int:
     sub = parser.add_subparsers(dest="cmd", required=True)
     q = sub.add_parser("init"); q.add_argument("path", nargs="?", default=".")
     q = sub.add_parser("add"); q.add_argument("paths", nargs="+")
+    q = sub.add_parser("unstage"); q.add_argument("paths", nargs="+")
     sub.add_parser("status")
     q = sub.add_parser("commit"); q.add_argument("-m", "--message")
     q.add_argument("-a", "--author", default=author_default()); q.add_argument("msg", nargs="*")
@@ -1366,6 +1400,9 @@ def main(argv: list[str] | None = None) -> int:
         if args.cmd == "add":
             added = op_add(repo, args.paths)
             print("\n".join(a if a.startswith("-") else "+" + a for a in added) or ".")
+        elif args.cmd == "unstage":
+            changed = op_unstage(repo, args.paths)
+            print("\n".join("-" + p for p in changed) or ".")
         elif args.cmd == "status":
             st = status(repo)
             lines = [f"S:{x}" for x in st["staged"]] + [f"U:{x}" for x in st["unstaged"]] + [f"?:{x}" for x in st["untracked"]]

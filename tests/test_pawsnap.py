@@ -73,6 +73,59 @@ class PawSnapTest(unittest.TestCase):
         self.assertEqual(st["staged"], ["a.txt"])
         self.assertEqual(st["unstaged"], [])
 
+    def test_unstage_files_directories_and_initial_snapshot(self):
+        self.write("new", "new")
+        pawsnap.op_add(self.repo, ["new"])
+        self.assertEqual(pawsnap.op_unstage(self.repo, ["."]), ["new"])
+        self.assertEqual(pawsnap.status(self.repo)["untracked"], ["new"])
+        self.write("dir/modified", "old")
+        self.write("dir/deleted", "old")
+        self.commit_all("first")
+        self.write("dir/modified", "staged")
+        (self.root / "dir/deleted").unlink()
+        self.write("dir/added", "added")
+        pawsnap.op_add(self.repo, ["."])
+        self.write("dir/modified", "worktree")
+        self.assertEqual(pawsnap.op_unstage(self.repo, ["dir"]),
+                         ["dir/added", "dir/deleted", "dir/modified"])
+        st = pawsnap.status(self.repo)
+        self.assertEqual(st["staged"], [])
+        self.assertEqual(st["unstaged"], ["dir/deleted", "dir/modified"])
+        self.assertEqual(st["untracked"], ["dir/added"])
+        self.assertEqual((self.root / "dir/modified").read_text(), "worktree")
+        self.assertFalse((self.root / "dir/deleted").exists())
+        self.assertEqual(pawsnap.op_unstage(self.repo, ["dir"]), [])
+
+    def test_unstage_is_atomic_on_invalid_selection_and_tree_conflict(self):
+        self.write("a", "old")
+        self.commit_all("first")
+        (self.root / "a").unlink()
+        self.write("a/child", "new")
+        pawsnap.op_add(self.repo, ["."])
+        before = self.repo.basket()
+        with self.assertRaises(PawError):
+            pawsnap.op_unstage(self.repo, ["a/child", "missing"])
+        self.assertEqual(self.repo.basket(), before)
+        # Restoring only the old file would conflict with the staged child.
+        # Selecting its directory as a whole restores both entries safely.
+        self.assertEqual(pawsnap.op_unstage(self.repo, ["a"]), ["a", "a/child"])
+        self.assertEqual(self.repo.basket(), self.repo.manifest_of(self.repo.head_snapshot_id()))
+
+    def test_unstage_conflict_and_cli(self):
+        self.write("dir/child", "old")
+        self.commit_all("first")
+        (self.root / "dir/child").unlink()
+        (self.root / "dir").rmdir()
+        self.write("dir", "new")
+        pawsnap.op_add(self.repo, ["."])
+        before = self.repo.basket()
+        with self.assertRaises(PawError):
+            pawsnap.op_unstage(self.repo, ["dir/child"])
+        self.assertEqual(self.repo.basket(), before)
+        self.assertEqual(pawsnap.main(["unstage", "dir"]), 0)
+        self.assertEqual(self.repo.basket(), self.repo.manifest_of(self.repo.head_snapshot_id()))
+        self.assertEqual((self.root / "dir").read_text(), "new")
+
     def test_empty_commit_refused(self):
         with self.assertRaises(PawError):
             pawsnap.op_commit(self.repo, "nothing", "tester")
