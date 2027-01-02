@@ -1821,6 +1821,70 @@ class PawSnapTest(unittest.TestCase):
                           "sub/__pycache__2/x.pyc", "sub/x.git"])
         self.assertEqual(pawsnap.op_verify(self.repo), [])
 
+    def test_prune_retention_preserves_graph_and_basket(self):
+        import contextlib, io
+        self.write("a.txt", "tracked")
+        live = self.commit_all("live")
+        def orphan(stamp, parents=()):
+            doc = {"m": "orphan", "a": "test", "t": stamp, "f": {},
+                   "p": list(parents)}
+            sid = pawsnap.sha256_hex(pawsnap.canonical(doc))
+            pawsnap.write_json(self.repo.den / "snapshots" / (sid + ".json"), doc)
+            return sid
+        old = orphan(1)
+        child = orphan(2, [old])
+        recent = orphan(3, [child])
+        detached = orphan(0)
+        self.write("staged.txt", "basket")
+        pawsnap.op_add(self.repo, ["staged.txt"])
+        basket = self.repo.basket()
+        blobs = set((self.repo.den / "blobs").iterdir())
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            self.assertEqual(pawsnap.main(["prune", "--keep", "1"]), 0)
+        self.assertIn("Próba bez usuwania", output.getvalue())
+        self.assertTrue((self.repo.den / "snapshots" / (detached + ".json")).exists())
+        # The newest live snapshot is retained; the age policy retains recent
+        # orphan descendants and therefore their entire parent chain.
+        self.assertEqual(pawsnap.op_prune(self.repo, None, 0, now=3), [detached])
+        removed = pawsnap.op_prune(self.repo, 0, None)
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            self.assertEqual(pawsnap.main(["prune", "--keep", "0", "--apply"]), 0)
+        self.assertIn("Usunięto:", output.getvalue())
+        self.assertEqual(set(removed), {old, child, recent, detached})
+        self.assertTrue(all(not (self.repo.den / "snapshots" / (sid + ".json")).exists()
+                            for sid in removed))
+        self.assertLess(removed.index(recent), removed.index(child))
+        self.assertLess(removed.index(child), removed.index(old))
+        self.assertEqual(self.repo.head_snapshot_id(), live["id"])
+        self.assertEqual(self.repo.basket(), basket)
+        self.assertEqual(set((self.repo.den / "blobs").iterdir()), blobs)
+        self.assertEqual(pawsnap.op_verify(self.repo), [])
+
+    def test_prune_branches_validation_and_corrupt_repo(self):
+        import contextlib, io
+        self.write("a", "one")
+        first = self.commit_all("one")
+        (self.repo.den / "branches" / "side").write_text(first["id"] + "\n")
+        self.write("a", "two")
+        second = self.commit_all("two")
+        for args in (["prune"], ["prune", "--keep", "-1"],
+                     ["prune", "--older-than", "1.5"],
+                     ["prune", "--keep", "99999999"]):
+            with contextlib.redirect_stderr(io.StringIO()):
+                try:
+                    rc = pawsnap.main(args)
+                except SystemExit as exc:
+                    rc = exc.code
+            self.assertNotEqual(rc, 0)
+        self.assertEqual(pawsnap.op_prune(self.repo, 0, 0, True), [])
+        self.assertEqual(self.repo.branch_tip("side"), first["id"])
+        (self.repo.den / "blobs" / second["files"]["a"]).unlink()
+        with self.assertRaisesRegex(PawError, "repozytorium wymaga naprawy"):
+            pawsnap.op_prune(self.repo, 0, None, True)
+        self.assertTrue((self.repo.den / "snapshots" / (first["id"] + ".json")).exists())
+
     def test_cli_end_to_end(self):
         self.write("a.txt", "cli\n")
         self.assertEqual(pawsnap.main(["add", "."]), 0)

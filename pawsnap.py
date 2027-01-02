@@ -24,6 +24,8 @@ Layout of a repository:
 from __future__ import annotations
 
 import argparse
+import calendar
+import heapq
 import difflib
 import fnmatch
 import hashlib
@@ -40,7 +42,7 @@ DEN = ".pawsnap"
 FORMAT = 2
 ALIAS={"i":"init","a":"add","s":"status","c":"commit","l":"log","d":"diff","b":"branch","o":"checkout","w":"show","v":"verify","fsck":"verify","n":"stats","p":"push"}
 SHORT={"p":"parents","b":"branch","m":"message","a":"author","t":"time","f":"files","o":"origin"}
-HELP="i[path] a<path..> s c<msg> l[ref] d[-s][a b] b[name] o<ref>[-f] w[ref] v n ? -H"
+HELP="i[path] a<path..> s c<msg> l[ref] d[-s][a b] b[name] o<ref>[-f] w[ref] v n prune ? -H"
 DEFAULT_BRANCH = "main"
 ALWAYS_SKIP = {DEN, ".git", "__pycache__"}
 # Den metadata is crafted input too: HEAD/branch files hold at most
@@ -837,6 +839,70 @@ def repo_stats(repo: Repo) -> dict:
     }
 
 
+def op_prune(repo: Repo, keep: int | None, days: int | None,
+             apply: bool = False, now: float | None = None) -> list[str]:
+    """Remove eligible unprotected snapshots, children before parents."""
+    if (keep is None and days is None) or any(
+            type(n) is not int or n < 0 or n > 3650000
+            for n in (keep, days) if n is not None):
+        raise PawError("!retencja: podaj poprawne --keep lub --older-than (0..3650000)")
+    problems = op_verify(repo)
+    if problems:
+        raise PawError("!retencja: repozytorium wymaga naprawy: " + problems[0])
+    snapshots = {p.stem: repo.load_snapshot(p.stem)
+                 for p in (repo.den / "snapshots").glob("*.json")}
+    ordered = sorted(snapshots, key=lambda sid: (snapshots[sid]["time"], sid),
+                     reverse=True)
+    protected = set(ordered[:keep]) if keep is not None else set()
+    if days is not None:
+        cutoff = (time.time() if now is None else now) - days * 86400
+        protected.update(sid for sid, snap in snapshots.items()
+                         if calendar.timegm(time.strptime(
+                             snap["time"], "%Y-%m-%dT%H:%M:%SZ")) >= cutoff)
+    protected.update(tip for branch in repo.branches()
+                     if (tip := repo.branch_tip(branch)))
+    todo = list(protected)
+    while todo:
+        for parent in snapshots[todo.pop()]["parents"]:
+            if parent not in protected:
+                protected.add(parent)
+                todo.append(parent)
+    candidates = set(snapshots) - protected
+    children = {sid: 0 for sid in candidates}
+    for sid in candidates:
+        for parent in snapshots[sid]["parents"]:
+            if parent in candidates:
+                children[parent] += 1
+    ready = [sid for sid, count in children.items() if count == 0]
+    heapq.heapify(ready)
+    result = []
+    while ready:
+        sid = heapq.heappop(ready)
+        result.append(sid)
+        for parent in snapshots[sid]["parents"]:
+            if parent in children:
+                children[parent] -= 1
+                if children[parent] == 0:
+                    heapq.heappush(ready, parent)
+    if len(result) != len(candidates):
+        raise PawError("!retencja: cykl w historii")
+    if apply:
+        for sid in result:
+            try:
+                (repo.den / "snapshots" / (sid + ".json")).unlink()
+            except OSError as exc:
+                raise PawError(f"!retencja: nie udało się usunąć {sid}; "
+                               f"usunięto wcześniej {result.index(sid)}: {exc.strerror}")
+    return result
+
+
+def retention_number(value: str) -> int:
+    if not value.isascii() or not value.isdecimal() or len(value) > 7 \
+            or int(value) > 3650000:
+        raise argparse.ArgumentTypeError("podaj liczbę całkowitą od 0 do 3650000")
+    return int(value)
+
+
 def op_commit(repo: Repo, message: str, author: str) -> dict:
     # never mint a snapshot load would refuse: non-UTF8 argv bytes
     # arrive as surrogates and would crash every later log print,
@@ -1266,7 +1332,7 @@ def main(argv: list[str] | None = None) -> int:
     if not argv or argv[0] in ("?", "-h", "--help"):
         print(HELP if not human else
               "paw i init | a add | s status | c commit <msg> | l log | d diff [-s] | "
-              "b branch | o checkout [-f] | w show | v verify/fsck | n stats\n"
+              "b branch | o checkout [-f] | w show | v verify/fsck | n stats | prune\n"
               "out: .=none/clean +=added -=removed S/U/?=staged/unstaged/untracked "
               "@ref ok !err; ids 8 chars; -H human, long names also work")
         return 0
@@ -1285,6 +1351,10 @@ def main(argv: list[str] | None = None) -> int:
     q = sub.add_parser("show"); q.add_argument("ref", nargs="?", default="HEAD")
     sub.add_parser("verify")
     sub.add_parser("stats")
+    q = sub.add_parser("prune", help="retencja snapshotów")
+    q.add_argument("--keep", type=retention_number, metavar="N")
+    q.add_argument("--older-than", type=retention_number, metavar="DNI")
+    q.add_argument("--apply", action="store_true")
     q = sub.add_parser("push"); q.add_argument("target")
     q = sub.add_parser("export"); q.add_argument("ref"); q.add_argument("file")
     q = sub.add_parser("import"); q.add_argument("file")
@@ -1362,6 +1432,11 @@ def main(argv: list[str] | None = None) -> int:
                     print(f"{key}: {value}")
             else:
                 print(" ".join(f"{key}={value}" for key, value in stats.items()))
+        elif args.cmd == "prune":
+            ids = op_prune(repo, args.keep, args.older_than, args.apply)
+            print("Usunięto:" if args.apply else "Próba bez usuwania:")
+            for sid in ids: print(sid)
+            print(f"Liczba snapshotów: {len(ids)}")
         elif args.cmd == "push":
             print(op_push(repo, args.target))
         elif args.cmd == "export":
