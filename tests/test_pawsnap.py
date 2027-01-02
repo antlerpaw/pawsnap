@@ -1260,7 +1260,7 @@ class PawSnapTest(unittest.TestCase):
                 with self.assertRaises(PawError, msg=repr(bad)) as ctx:
                     op()
                 self.assertNotIn("\x1b", str(ctx.exception))
-            self.assertEqual(pawsnap.main(["diff", "-s"]), 1, repr(bad))
+            self.assertEqual(pawsnap.main(["diff", "-s"]), 2, repr(bad))
             self.assertEqual(
                 (self.root / ".pawsnap/basket.json").read_text(), raw)
             probs = pawsnap.op_verify(self.repo)
@@ -2052,7 +2052,7 @@ class PawSnapTest(unittest.TestCase):
             errors = io.StringIO()
             with contextlib.redirect_stderr(errors):
                 rc = pawsnap.main(["diff", "--staged", *refs])
-            self.assertEqual(rc, 1)
+            self.assertEqual(rc, 2)
             self.assertIn("!diff-args", errors.getvalue())
 
     def test_cli_diff_rejects_more_than_two_refs(self):
@@ -2064,7 +2064,7 @@ class PawSnapTest(unittest.TestCase):
         errors = io.StringIO()
         with contextlib.redirect_stderr(errors):
             rc = pawsnap.main(["diff", "HEAD", "HEAD", "HEAD"])
-        self.assertEqual(rc, 1)
+        self.assertEqual(rc, 2)
         self.assertEqual(errors.getvalue().strip(), "!diff-args")
 
         # The two valid count forms still work after the arity guard.

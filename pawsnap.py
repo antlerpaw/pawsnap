@@ -1029,6 +1029,25 @@ def diff_manifests(repo: Repo, old: dict, new: dict,
     return "".join(chunks)
 
 
+def snapshot_diff(repo: Repo, refs: list[str]) -> dict:
+    ids = [repo.resolve(ref) for ref in refs]
+    if any(sid is None for sid in ids):
+        raise PawError("!no-snap")
+    old, new = (repo.manifest_of(sid) for sid in ids)
+    # Count each path, even when several paths share the same blob.
+    sizes = {}
+    for blob in set(old.values()) | set(new.values()):
+        sizes[blob] = len(repo.read_blob(blob))
+    before = sum(sizes[blob] for blob in old.values())
+    after = sum(sizes[blob] for blob in new.values())
+    return {
+        "added": sorted(new.keys() - old.keys()),
+        "removed": sorted(old.keys() - new.keys()),
+        "changed": sorted(p for p in old.keys() & new.keys() if old[p] != new[p]),
+        "sizes": {"before": before, "after": after, "delta": after - before},
+    }
+
+
 def op_checkout(repo: Repo, ref: str, force: bool = False) -> str:
     # the basket rewrite lands after the worktree is touched, so a
     # squatted basket temp must refuse here, not half-check-out
@@ -1392,7 +1411,7 @@ def main(argv: list[str] | None = None) -> int:
     q = sub.add_parser("commit"); q.add_argument("-m", "--message")
     q.add_argument("-a", "--author", default=author_default()); q.add_argument("msg", nargs="*")
     q = sub.add_parser("log"); q.add_argument("--oneline", action="store_true"); q.add_argument("ref", nargs="?", default="HEAD")
-    q = sub.add_parser("diff"); q.add_argument("-s", "--staged", action="store_true"); q.add_argument("refs", nargs="*")
+    q = sub.add_parser("diff"); q.add_argument("-s", "--staged", action="store_true"); q.add_argument("--json", action="store_true"); q.add_argument("refs", nargs="*")
     q = sub.add_parser("branch"); q.add_argument("name", nargs="?")
     q = sub.add_parser("checkout"); q.add_argument("ref"); q.add_argument("-f", "--force", action="store_true")
     q = sub.add_parser("show"); q.add_argument("ref", nargs="?", default="HEAD")
@@ -1434,11 +1453,19 @@ def main(argv: list[str] | None = None) -> int:
             # one snapshot vs worktree, or two snapshots.  argparse's
             # nargs="*" accepts extras, so without this guard `diff A B C`
             # silently fell through to the unrelated worktree diff.
-            if len(args.refs) > 2 or (args.staged and args.refs):
+            if len(args.refs) > 2 or (args.staged and args.refs) or (args.json and len(args.refs) != 2):
                 raise PawError("!diff-args")
             if len(args.refs) == 2:
-                a, b = (repo.manifest_of(repo.resolve(r)) for r in args.refs)
-                out = diff_manifests(repo, a, b, "a", "b")
+                result = snapshot_diff(repo, args.refs)
+                if args.json:
+                    print(json.dumps(result, ensure_ascii=True, sort_keys=True))
+                else:
+                    for key, marker in (("added", "+"), ("removed", "-"), ("changed", "M")):
+                        for path in result[key]:
+                            print(f"{marker}:{path}")
+                    sizes = result["sizes"]
+                    print(f"bytes: {sizes['before']} -> {sizes['after']} ({sizes['delta']:+d})")
+                return int(any(result[key] for key in ("added", "removed", "changed")))
             elif len(args.refs) == 1:
                 out = diff_manifests(repo, repo.manifest_of(repo.resolve(args.refs[0])),
                     repo.worktree_manifest(), "a", "b",
@@ -1496,8 +1523,8 @@ def main(argv: list[str] | None = None) -> int:
             print(export_snapshot(repo, args.ref, Path(args.file)))
         elif args.cmd == "import":
             print(import_snapshot(repo, Path(args.file)))
-    except PawError as exc:
-        print(str(exc), file=sys.stderr); return 1
+    except (PawError, OSError) as exc:
+        print(str(exc), file=sys.stderr); return 2 if args.cmd == "diff" else 1
     return 0
 
 
